@@ -1,0 +1,1186 @@
+﻿import React, { useMemo, useState } from 'react';
+import {
+  Modal,
+  Image,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import Feather from '@expo/vector-icons/Feather';
+
+const C = {
+  background: '#0A0A0C',
+  surface: '#151518',
+  surfaceLight: '#1B1B20',
+  border: '#29292F',
+  orange: '#FF861F',
+  orangeSoft: '#2A1B10',
+  white: '#FFFFFF',
+  text: '#E6E6EB',
+  muted: '#92929D',
+  green: '#19D477',
+};
+
+type Filter = 'All' | 'Unread' | 'Requests';
+
+type Conversation = {
+  id: string;
+  name: string;
+  avatar: string;
+  message: string;
+  time: string;
+  unread: number;
+  online: boolean;
+  verified?: boolean;
+  live?: boolean;
+  request?: boolean;
+  sent?: boolean;
+};
+
+const PEOPLE = [
+  { id: '1', name: 'Diana Rose', username: '@dianarose', avatar: 'https://i.pravatar.cc/150?img=47', followers: '12.4K', online: true, verified: true, followed: true },
+  { id: '2', name: 'Bella Morgan', username: '@bellamorgan', avatar: 'https://i.pravatar.cc/150?img=44', followers: '8.2K', online: true, verified: true, followed: false },
+  { id: '3', name: 'Sarah James', username: '@sarahjames', avatar: 'https://i.pravatar.cc/150?img=49', followers: '5.7K', online: true, verified: false, followed: true },
+  { id: '4', name: 'Alex Carter', username: '@alexcarter', avatar: 'https://i.pravatar.cc/150?img=12', followers: '3.1K', online: false, verified: true, followed: false },
+  { id: '5', name: 'Chloe Williams', username: '@chloew', avatar: 'https://i.pravatar.cc/150?img=43', followers: '9.6K', online: false, verified: true, followed: false },
+];
+
+const ACTIVE = [
+  { id: '1', name: 'Diana', avatar: 'https://i.pravatar.cc/150?img=47', live: true },
+  { id: '2', name: 'Bella', avatar: 'https://i.pravatar.cc/150?img=44', live: false },
+  { id: '3', name: 'Sarah', avatar: 'https://i.pravatar.cc/150?img=49', live: true },
+  { id: '4', name: 'Alex', avatar: 'https://i.pravatar.cc/150?img=12', live: false },
+  { id: '5', name: 'Chloe', avatar: 'https://i.pravatar.cc/150?img=43', live: false },
+  { id: '6', name: 'Mike', avatar: 'https://i.pravatar.cc/150?img=13', live: false },
+];
+
+const INITIAL_MESSAGES: Conversation[] = [
+  {
+    id: '1',
+    name: 'Diana Rose',
+    avatar: 'https://i.pravatar.cc/150?img=47',
+    message: 'Are you joining my live tonight?',
+    time: '2m',
+    unread: 2,
+    online: true,
+    verified: true,
+    live: true,
+  },
+  {
+    id: '2',
+    name: 'Bella Morgan',
+    avatar: 'https://i.pravatar.cc/150?img=44',
+    message: 'Thank you so much for the gift!',
+    time: '15m',
+    unread: 1,
+    online: true,
+    verified: true,
+  },
+  {
+    id: '3',
+    name: 'Alex Carter',
+    avatar: 'https://i.pravatar.cc/150?img=12',
+    message: 'That was an amazing stream!',
+    time: '1h',
+    unread: 0,
+    online: true,
+    sent: true,
+  },
+  {
+    id: '4',
+    name: 'Sarah James',
+    avatar: 'https://i.pravatar.cc/150?img=49',
+    message: 'I will see you there!',
+    time: '3h',
+    unread: 0,
+    online: true,
+    live: true,
+  },
+  {
+    id: '5',
+    name: 'Mike Johnson',
+    avatar: 'https://i.pravatar.cc/150?img=13',
+    message: 'Sent you a gift',
+    time: 'Yesterday',
+    unread: 0,
+    online: false,
+  },
+  {
+    id: '6',
+    name: 'Chloe Williams',
+    avatar: 'https://i.pravatar.cc/150?img=43',
+    message: 'Can we collaborate sometime?',
+    time: 'Yesterday',
+    unread: 0,
+    online: false,
+    verified: true,
+  },
+  {
+    id: '7',
+    name: 'Zara Kim',
+    avatar: 'https://i.pravatar.cc/150?img=45',
+    message: 'Hey! I love your content.',
+    time: '20m',
+    unread: 0,
+    online: false,
+    request: true,
+  },
+];
+
+export default function MessagesScreen() {
+  const [search, setSearch] = useState('');
+  const [notice, setNotice] = useState<{ title: string; message: string } | null>(null);
+  const [filter, setFilter] = useState<Filter>('All');
+  const [followed, setFollowed] = useState<string[]>(
+    PEOPLE.filter(person => person.followed).map(person => person.id)
+  );
+
+  const unreadCount = INITIAL_MESSAGES.reduce(
+    (total, message) => total + message.unread,
+    0
+  );
+
+  const requestCount = INITIAL_MESSAGES.filter(
+    message => message.request
+  ).length;
+
+  const filteredMessages = useMemo(() => {
+    return INITIAL_MESSAGES.filter(message => {
+      const matchesSearch =
+        message.name.toLowerCase().includes(search.toLowerCase()) ||
+        message.message.toLowerCase().includes(search.toLowerCase());
+
+      if (!matchesSearch) return false;
+      if (filter === 'Unread') return message.unread > 0;
+      if (filter === 'Requests') return message.request === true;
+      return !message.request;
+    });
+  }, [search, filter]);
+
+  const filteredPeople = PEOPLE.filter(person =>
+    person.name.toLowerCase().includes(search.toLowerCase()) ||
+    person.username.toLowerCase().includes(search.toLowerCase())
+  );
+
+  const openConversation = (name: string) => {
+    setNotice({
+      title: name,
+      message: 'Your conversation will open here once messaging is connected.',
+    });
+  };
+
+  const openPeople = (type: 'Followers' | 'Following') => {
+    setNotice({
+      title: type,
+      message: `Your ${type.toLowerCase()} list will appear here. This preview will be connected to your account.`,
+    });
+  };
+
+  const toggleFollow = (id: string, name: string) => {
+    const isFollowing = followed.includes(id);
+
+    setFollowed(current =>
+      isFollowing
+        ? current.filter(item => item !== id)
+        : [...current, id]
+    );
+
+    setNotice({
+      title: isFollowing ? 'Unfollowed' : 'Following',
+      message: isFollowing
+        ? `You are no longer following ${name}.`
+        : `You are now following ${name}.`,
+    });
+  };
+
+  return (
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        stickyHeaderIndices={[0]}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* STICKY HEADER */}
+        <View style={styles.stickyHeader}>
+          <View style={styles.headingRow}>
+            <View>
+              <Text style={styles.heading}>Messages</Text>
+              <Text style={styles.headingSubtitle}>
+                People you follow and your followers
+              </Text>
+            </View>
+
+            <View style={styles.messageCount}>
+              <Feather name="message-circle" size={16} color={C.orange} />
+              <Text style={styles.messageCountText}>{unreadCount}</Text>
+            </View>
+          </View>
+
+          <View style={styles.searchBox}>
+            <Feather name="search" size={19} color={C.muted} />
+            <TextInput
+              value={search}
+              onChangeText={setSearch}
+              placeholder="Search people or conversations"
+              placeholderTextColor="#777780"
+              style={styles.searchInput}
+              autoCapitalize="none"
+              returnKeyType="search"
+            />
+            {search.length > 0 && (
+              <TouchableOpacity onPress={() => setSearch('')}>
+                <Feather name="x" size={19} color={C.muted} />
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+
+        {/* COMMUNITY CONNECTIONS */}
+        <View style={styles.peopleSection}>
+          <View style={styles.sectionHeadingRow}>
+            <View>
+              <Text style={styles.sectionTitle}>People</Text>
+              <Text style={styles.sectionSubtitle}>
+                People you follow and your followers
+              </Text>
+            </View>
+            <Feather name="users" size={19} color={C.orange} />
+          </View>
+
+          <View style={styles.peopleCards}>
+            <TouchableOpacity
+              style={styles.peopleCard}
+              onPress={() => openPeople('Followers')}
+              activeOpacity={0.8}
+            >
+              <View style={styles.peopleIcon}>
+                <Feather name="users" size={18} color={C.orange} />
+              </View>
+              <View style={styles.peopleText}>
+                <Text style={styles.peopleNumber}>1.2K</Text>
+                <Text style={styles.peopleLabel}>Followers</Text>
+              </View>
+              <Feather name="chevron-right" size={17} color={C.muted} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.peopleCard}
+              onPress={() => openPeople('Following')}
+              activeOpacity={0.8}
+            >
+              <View style={styles.peopleIcon}>
+                <Feather name="user-check" size={18} color={C.orange} />
+              </View>
+              <View style={styles.peopleText}>
+                <Text style={styles.peopleNumber}>840</Text>
+                <Text style={styles.peopleLabel}>Following</Text>
+              </View>
+              <Feather name="chevron-right" size={17} color={C.muted} />
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* ACTIVE NOW */}
+        <View style={styles.activeSection}>
+          <View style={styles.sectionHeadingRow}>
+            <View>
+              <Text style={styles.sectionTitle}>Active now</Text>
+              <Text style={styles.sectionSubtitle}>
+                People ready to connect
+              </Text>
+            </View>
+            <View style={styles.onlinePill}>
+              <View style={styles.onlineDotSmall} />
+              <Text style={styles.onlineText}>23 online</Text>
+            </View>
+          </View>
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.activeList}
+          >
+            {ACTIVE.map(person => (
+              <TouchableOpacity
+                key={person.id}
+                style={styles.activePerson}
+                onPress={() => openConversation(person.name)}
+                activeOpacity={0.8}
+              >
+                <View style={styles.activeAvatarWrap}>
+                  <View style={[
+                    styles.activeAvatarBorder,
+                    person.live && styles.activeAvatarLive,
+                  ]}>
+                    <Image
+                      source={{ uri: person.avatar }}
+                      style={styles.activeAvatar}
+                    />
+                  </View>
+                  <View style={styles.activeOnlineDot} />
+                </View>
+                <Text style={styles.activeName} numberOfLines={1}>
+                  {person.name}
+                </Text>
+                {person.live && (
+                  <Text style={styles.activeLiveLabel}>LIVE NOW</Text>
+                )}
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        </View>
+
+        {/* PEOPLE TO CONNECT WITH */}
+        {!search && (
+          <View style={styles.suggestionsSection}>
+            <View style={styles.sectionHeadingRow}>
+              <View>
+                <Text style={styles.sectionTitle}>People to connect with</Text>
+                <Text style={styles.sectionSubtitle}>
+                  Discover creators in the people
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => openPeople('Followers')}
+                style={styles.seeAll}
+              >
+                <Text style={styles.seeAllText}>See all</Text>
+                <Feather name="arrow-right" size={14} color={C.orange} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.suggestionList}
+            >
+              {PEOPLE.slice(0, 4).map(person => {
+                const isFollowing = followed.includes(person.id);
+
+                return (
+                  <View key={person.id} style={styles.suggestionCard}>
+                    <View style={styles.suggestionAvatarWrap}>
+                      <Image
+                        source={{ uri: person.avatar }}
+                        style={styles.suggestionAvatar}
+                      />
+                      {person.online && <View style={styles.suggestionOnline} />}
+                    </View>
+
+                    <View style={styles.suggestionNameRow}>
+                      <Text style={styles.suggestionName} numberOfLines={1}>
+                        {person.name}
+                      </Text>
+                      {person.verified && (
+                        <Feather
+                          name="check-circle"
+                          size={12}
+                          color="#3D9EFF"
+                        />
+                      )}
+                    </View>
+
+                    <Text style={styles.suggestionFollowers}>
+                      {person.followers} followers
+                    </Text>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.followButton,
+                        isFollowing && styles.followingButton,
+                      ]}
+                      onPress={() => toggleFollow(person.id, person.name)}
+                    >
+                      <Feather
+                        name={isFollowing ? 'check' : 'plus'}
+                        size={13}
+                        color={isFollowing ? C.text : '#17110C'}
+                      />
+                      <Text style={[
+                        styles.followButtonText,
+                        isFollowing && styles.followingButtonText,
+                      ]}>
+                        {isFollowing ? 'Following' : 'Follow'}
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.messagePersonButton}
+                      onPress={() => openConversation(person.name)}
+                    >
+                      <Feather name="message-circle" size={13} color={C.orange} />
+                      <Text style={styles.messagePersonText}>Message</Text>
+                    </TouchableOpacity>
+                  </View>
+                );
+              })}
+            </ScrollView>
+          </View>
+        )}
+
+        {/* INBOX */}
+        <View style={styles.inboxSection}>
+          <View style={styles.inboxHeading}>
+            <View>
+              <Text style={styles.sectionTitle}>Your messages</Text>
+              <Text style={styles.sectionSubtitle}>
+                Keep the conversation going
+              </Text>
+            </View>
+            <Text style={styles.inboxTotal}>
+              {filteredMessages.length} chats
+            </Text>
+          </View>
+
+          <View style={styles.filterRow}>
+            {(['All', 'Unread', 'Requests'] as Filter[]).map(item => (
+              <TouchableOpacity
+                key={item}
+                onPress={() => setFilter(item)}
+                style={[
+                  styles.filterButton,
+                  filter === item && styles.filterButtonActive,
+                ]}
+              >
+                <Text style={[
+                  styles.filterText,
+                  filter === item && styles.filterTextActive,
+                ]}>
+                  {item}
+                </Text>
+                {item === 'Unread' && unreadCount > 0 && (
+                  <Text style={[
+                    styles.filterCount,
+                    filter === item && styles.filterCountActive,
+                  ]}>
+                    {unreadCount}
+                  </Text>
+                )}
+                {item === 'Requests' && requestCount > 0 && (
+                  <Text style={[
+                    styles.filterCount,
+                    filter === item && styles.filterCountActive,
+                  ]}>
+                    {requestCount}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <View style={styles.messageList}>
+            {filteredMessages.length > 0 ? (
+              filteredMessages.map(message => (
+                <TouchableOpacity
+                  key={message.id}
+                  style={styles.messageRow}
+                  onPress={() => openConversation(message.name)}
+                  activeOpacity={0.75}
+                >
+                  <View style={styles.messageAvatarWrap}>
+                    <Image
+                      source={{ uri: message.avatar }}
+                      style={styles.messageAvatar}
+                    />
+                    {message.online && (
+                      <View style={styles.messageOnlineDot} />
+                    )}
+                  </View>
+
+                  <View style={styles.messageDetails}>
+                    <View style={styles.messageNameRow}>
+                      <Text
+                        style={[
+                          styles.messageName,
+                          message.unread > 0 && styles.messageNameUnread,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {message.name}
+                      </Text>
+
+                      {message.verified && (
+                        <Feather
+                          name="check-circle"
+                          size={13}
+                          color="#3D9EFF"
+                        />
+                      )}
+
+                      {message.live && (
+                        <View style={styles.liveTag}>
+                          <Text style={styles.liveTagText}>LIVE</Text>
+                        </View>
+                      )}
+                    </View>
+
+                    <View style={styles.previewRow}>
+                      {message.sent && (
+                        <Feather
+                          name="check"
+                          size={14}
+                          color={C.orange}
+                          style={{ marginRight: 4 }}
+                        />
+                      )}
+                      <Text
+                        style={[
+                          styles.messagePreview,
+                          message.unread > 0 && styles.messagePreviewUnread,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {message.request
+                          ? 'New message request'
+                          : message.message}
+                      </Text>
+                    </View>
+
+                    {message.request && (
+                      <Text style={styles.requestLabel}>
+                        Waiting for your response
+                      </Text>
+                    )}
+                  </View>
+
+                  <View style={styles.messageMeta}>
+                    <Text style={styles.messageTime}>{message.time}</Text>
+                    {message.unread > 0 && (
+                      <View style={styles.unreadPill}>
+                        <Text style={styles.unreadPillText}>
+                          {message.unread}
+                        </Text>
+                      </View>
+                    )}
+                    {message.request && (
+                      <View style={styles.requestIndicator} />
+                    )}
+                  </View>
+                </TouchableOpacity>
+              ))
+            ) : (
+              <View style={styles.emptyState}>
+                <Feather name="message-circle" size={30} color={C.orange} />
+                <Text style={styles.emptyTitle}>
+                  {search ? 'No results found' : 'Nothing here yet'}
+                </Text>
+                <Text style={styles.emptyDescription}>
+                  {search
+                    ? 'Try searching for another person.'
+                    : 'Your conversations will appear here.'}
+                </Text>
+              </View>
+            )}
+          </View>
+        </View>
+
+        <View style={styles.bottomSpace} />
+      </ScrollView>
+
+      <Modal
+        visible={notice !== null}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setNotice(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.noticeCard}>
+            <View style={styles.noticeIcon}>
+              <Feather name="info" size={21} color={C.orange} />
+            </View>
+
+            <Text style={styles.noticeTitle}>
+              {notice?.title ?? ''}
+            </Text>
+
+            <Text style={styles.noticeMessage}>
+              {notice?.message ?? ''}
+            </Text>
+
+            <TouchableOpacity
+              style={styles.noticeButton}
+              onPress={() => setNotice(null)}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.noticeButtonText}>Got it</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+      </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.76)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 28,
+  },
+  noticeCard: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: '#17171B',
+    borderWidth: 1,
+    borderColor: '#393027',
+    borderRadius: 16,
+    paddingHorizontal: 22,
+    paddingTop: 24,
+    paddingBottom: 18,
+    alignItems: 'center',
+  },
+  noticeIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 14,
+    backgroundColor: C.orangeSoft,
+    borderWidth: 1,
+    borderColor: '#54351E',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 15,
+  },
+  noticeTitle: {
+    color: C.white,
+    fontSize: 18,
+    fontWeight: '800',
+    textAlign: 'center',
+    letterSpacing: -0.25,
+  },
+  noticeMessage: {
+    color: C.muted,
+    fontSize: 13,
+    lineHeight: 20,
+    textAlign: 'center',
+    marginTop: 9,
+    marginBottom: 21,
+  },
+  noticeButton: {
+    width: '100%',
+    height: 44,
+    backgroundColor: C.orange,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  noticeButtonText: {
+    color: '#17110C',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+
+  safeArea: {
+    flex: 1,
+    backgroundColor: C.background,
+  },
+  scroll: {
+    flex: 1,
+    backgroundColor: C.background,
+  },
+  content: {
+    paddingBottom: 28,
+  },
+
+  // Sticky heading and search
+  stickyHeader: {
+    backgroundColor: C.background,
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#1C1C21',
+    zIndex: 10,
+  },
+  headingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 15,
+  },
+  heading: {
+    color: C.white,
+    fontSize: 27,
+    fontWeight: '800',
+    letterSpacing: -0.7,
+  },
+  headingSubtitle: {
+    color: C.muted,
+    fontSize: 12,
+    marginTop: 3,
+  },
+  messageCount: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    backgroundColor: C.orangeSoft,
+    borderRadius: 18,
+  },
+  messageCountText: {
+    color: C.orange,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  searchBox: {
+    height: 46,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: C.surface,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 12,
+    paddingHorizontal: 13,
+  },
+  searchInput: {
+    flex: 1,
+    color: C.white,
+    fontSize: 13,
+    marginLeft: 10,
+    paddingVertical: 0,
+  },
+
+  // Shared section styles
+  peopleSection: {
+    paddingHorizontal: 18,
+    paddingTop: 22,
+  },
+  activeSection: {
+    paddingTop: 25,
+  },
+  suggestionsSection: {
+    paddingTop: 24,
+  },
+  inboxSection: {
+    paddingTop: 26,
+    paddingHorizontal: 18,
+  },
+  sectionHeadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    marginBottom: 13,
+  },
+  sectionTitle: {
+    color: C.white,
+    fontSize: 16,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+  },
+  sectionSubtitle: {
+    color: C.muted,
+    fontSize: 11,
+    marginTop: 4,
+  },
+
+  // Followers and following
+  peopleCards: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  peopleCard: {
+    flex: 1,
+    minHeight: 68,
+    backgroundColor: C.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    gap: 9,
+  },
+  peopleIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: C.orangeSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  peopleText: {
+    flex: 1,
+  },
+  peopleNumber: {
+    color: C.white,
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  peopleLabel: {
+    color: C.muted,
+    fontSize: 10,
+    marginTop: 2,
+  },
+
+  // Active users
+  onlinePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: C.surface,
+    borderRadius: 20,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    gap: 6,
+  },
+  onlineDotSmall: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: C.green,
+  },
+  onlineText: {
+    color: C.text,
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  activeList: {
+    paddingHorizontal: 18,
+    gap: 16,
+    paddingBottom: 2,
+  },
+  activePerson: {
+    width: 58,
+    alignItems: 'center',
+  },
+  activeAvatarWrap: {
+    position: 'relative',
+    marginBottom: 7,
+  },
+  activeAvatarBorder: {
+    width: 53,
+    height: 53,
+    borderRadius: 27,
+    borderWidth: 1.5,
+    borderColor: '#55515D',
+    padding: 2,
+  },
+  activeAvatarLive: {
+    borderColor: C.orange,
+  },
+  activeAvatar: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 25,
+    backgroundColor: C.surfaceLight,
+  },
+  activeOnlineDot: {
+    position: 'absolute',
+    right: -1,
+    bottom: 1,
+    width: 11,
+    height: 11,
+    borderRadius: 6,
+    backgroundColor: C.green,
+    borderWidth: 2,
+    borderColor: C.background,
+  },
+  activeName: {
+    color: C.text,
+    fontSize: 11,
+    fontWeight: '600',
+    maxWidth: 58,
+  },
+  activeLiveLabel: {
+    color: C.orange,
+    fontSize: 8,
+    fontWeight: '800',
+    marginTop: 3,
+  },
+
+  // Suggested people
+  seeAll: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  seeAllText: {
+    color: C.orange,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  suggestionList: {
+    paddingHorizontal: 18,
+    gap: 10,
+  },
+  suggestionCard: {
+    width: 145,
+    padding: 11,
+    backgroundColor: C.surface,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 13,
+    alignItems: 'center',
+  },
+  suggestionAvatarWrap: {
+    position: 'relative',
+    marginBottom: 8,
+  },
+  suggestionAvatar: {
+    width: 51,
+    height: 51,
+    borderRadius: 26,
+    backgroundColor: C.surfaceLight,
+  },
+  suggestionOnline: {
+    position: 'absolute',
+    right: 0,
+    bottom: 1,
+    width: 11,
+    height: 11,
+    borderRadius: 6,
+    backgroundColor: C.green,
+    borderWidth: 2,
+    borderColor: C.surface,
+  },
+  suggestionNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: '100%',
+  },
+  suggestionName: {
+    color: C.white,
+    fontSize: 11,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  suggestionFollowers: {
+    color: C.muted,
+    fontSize: 9,
+    marginTop: 4,
+    marginBottom: 10,
+  },
+  followButton: {
+    height: 30,
+    width: '100%',
+    borderRadius: 8,
+    backgroundColor: C.orange,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+  },
+  followingButton: {
+    backgroundColor: C.surfaceLight,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  followButtonText: {
+    color: '#17110C',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  followingButtonText: {
+    color: C.text,
+  },
+  messagePersonButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    marginTop: 9,
+    paddingVertical: 3,
+  },
+  messagePersonText: {
+    color: C.orange,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+
+  // Inbox
+  inboxHeading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  inboxTotal: {
+    color: C.muted,
+    fontSize: 10,
+  },
+  filterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 10,
+  },
+  filterButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 13,
+    height: 33,
+    borderRadius: 9,
+    backgroundColor: C.surface,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  filterButtonActive: {
+    backgroundColor: C.orangeSoft,
+    borderColor: '#744116',
+  },
+  filterText: {
+    color: C.muted,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  filterTextActive: {
+    color: C.orange,
+  },
+  filterCount: {
+    color: C.orange,
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  filterCountActive: {
+    color: C.orange,
+  },
+  messageList: {
+    borderTopWidth: 1,
+    borderTopColor: '#202025',
+  },
+  messageRow: {
+    minHeight: 77,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderBottomWidth: 1,
+    borderBottomColor: '#202025',
+    paddingVertical: 10,
+  },
+  messageAvatarWrap: {
+    width: 49,
+    height: 49,
+    marginRight: 11,
+    position: 'relative',
+  },
+  messageAvatar: {
+    width: 49,
+    height: 49,
+    borderRadius: 25,
+    backgroundColor: C.surfaceLight,
+  },
+  messageOnlineDot: {
+    position: 'absolute',
+    right: 0,
+    bottom: 0,
+    width: 11,
+    height: 11,
+    borderRadius: 6,
+    backgroundColor: C.green,
+    borderWidth: 2,
+    borderColor: C.background,
+  },
+  messageDetails: {
+    flex: 1,
+    minWidth: 0,
+  },
+  messageNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginBottom: 5,
+  },
+  messageName: {
+    color: C.text,
+    fontSize: 12,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  messageNameUnread: {
+    color: C.white,
+    fontWeight: '800',
+  },
+  liveTag: {
+    backgroundColor: C.orangeSoft,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 5,
+  },
+  liveTagText: {
+    color: C.orange,
+    fontSize: 8,
+    fontWeight: '900',
+  },
+  previewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  messagePreview: {
+    color: C.muted,
+    fontSize: 11,
+    flexShrink: 1,
+  },
+  messagePreviewUnread: {
+    color: '#DADAE0',
+    fontWeight: '600',
+  },
+  requestLabel: {
+    color: C.orange,
+    fontSize: 9,
+    marginTop: 4,
+  },
+  messageMeta: {
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    minWidth: 35,
+    gap: 7,
+    marginLeft: 8,
+  },
+  messageTime: {
+    color: C.muted,
+    fontSize: 10,
+  },
+  unreadPill: {
+    minWidth: 19,
+    height: 19,
+    paddingHorizontal: 5,
+    borderRadius: 10,
+    backgroundColor: C.orange,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unreadPillText: {
+    color: '#17110C',
+    fontSize: 9,
+    fontWeight: '900',
+  },
+  requestIndicator: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: C.orange,
+  },
+  emptyState: {
+    alignItems: 'center',
+    paddingVertical: 45,
+    gap: 10,
+  },
+  emptyTitle: {
+    color: C.white,
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  emptyDescription: {
+    color: C.muted,
+    fontSize: 11,
+    textAlign: 'center',
+  },
+  bottomSpace: {
+    height: 30,
+  },
+});
+
+
+
+
+

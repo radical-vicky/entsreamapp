@@ -1,0 +1,438 @@
+import { useState } from 'react';
+import { 
+  View, Text, StyleSheet, TouchableOpacity, Image, 
+  ScrollView, Dimensions, FlatList, Modal 
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Feather } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
+import { COLORS, SPACING } from '../../theme';
+
+const { width } = Dimensions.get('window');
+const GRID_ITEM_W = (width - SPACING.lg * 2 - SPACING.sm * 2) / 3;
+
+const MOCK_USER = {
+  name: 'Victor Onyango',
+  username: '@victor_o',
+  bio: 'Live creator · Music lover · Nairobi',
+  avatar: 'https://i.pravatar.cc/300?img=12',
+  cover: 'https://i.pravatar.cc/1000?img=68',
+  followers: '12.5K',
+  following: '342',
+  earnings: '45K',
+  country: 'Kenya',
+  age: 24,
+};
+
+const MOCK_VIDEOS = [
+  { id: '1', thumb: 'https://i.pravatar.cc/300?img=10', views: '1.2K' },
+  { id: '2', thumb: 'https://i.pravatar.cc/300?img=11', views: '8.5K' },
+  { id: '3', thumb: 'https://i.pravatar.cc/300?img=13', views: '3.1K' },
+  { id: '4', thumb: 'https://i.pravatar.cc/300?img=14', views: '12K' },
+  { id: '5', thumb: 'https://i.pravatar.cc/300?img=15', views: '450' },
+  { id: '6', thumb: 'https://i.pravatar.cc/300?img=16', views: '2.3K' },
+];
+
+const MOCK_FOLLOWERS = [
+  { id: '1', name: 'Diana Star', username: '@dianastar', avatar: 'https://i.pravatar.cc/150?img=1', isFollowing: true },
+  { id: '2', name: 'Queen Bella', username: '@queenbella', avatar: 'https://i.pravatar.cc/150?img=2', isFollowing: true },
+  { id: '3', name: 'Mary Jane', username: '@maryjane', avatar: 'https://i.pravatar.cc/150?img=3', isFollowing: false },
+  { id: '4', name: 'Sarah K.', username: '@sarahk', avatar: 'https://i.pravatar.cc/150?img=5', isFollowing: true },
+  { id: '5', name: 'Alex M.', username: '@alexm', avatar: 'https://i.pravatar.cc/150?img=4', isFollowing: false },
+];
+
+type FollowTab = 'followers' | 'following';
+
+export default function ProfileScreen() {
+  const router = useRouter();
+  const [activeTab, setActiveTab] = useState<'videos' | 'lives' | 'about'>('videos');
+  const [followModal, setFollowModal] = useState<FollowTab | null>(null);
+  const [uploadModal, setUploadModal] = useState(false);
+
+  const renderVideo = ({ item }: { item: typeof MOCK_VIDEOS[0] }) => (
+    <TouchableOpacity style={styles.videoCell}>
+      <Image source={{ uri: item.thumb }} style={styles.videoThumb} />
+      <View style={styles.videoPlayOverlay}>
+        <Feather name="play" size={14} color="#FFF" />
+      </View>
+      <View style={styles.videoViews}>
+        <Feather name="eye" size={10} color="#FFF" />
+        <Text style={styles.videoViewsText}>{item.views}</Text>
+      </View>
+    </TouchableOpacity>
+  );
+
+  const renderFollowRow = ({ item }: { item: typeof MOCK_FOLLOWERS[0] }) => (
+    <View style={styles.followRow}>
+      <Image source={{ uri: item.avatar }} style={styles.followAvatar} />
+      <View style={{ flex: 1 }}>
+        <Text style={styles.followName}>{item.name}</Text>
+        <Text style={styles.followUsername}>{item.username}</Text>
+      </View>
+      <TouchableOpacity style={[styles.followBtn, item.isFollowing && styles.followBtnActive]}>
+        <Text style={[styles.followBtnText, item.isFollowing && styles.followBtnTextActive]}>
+          {item.isFollowing ? 'Following' : 'Follow'}
+        </Text>
+      </TouchableOpacity>
+    </View>
+  );
+
+  return (
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <ScrollView showsVerticalScrollIndicator={false}>
+        
+        {/* Cover Banner with gradient overlay */}
+        <View style={styles.coverContainer}>
+          <Image source={{ uri: MOCK_USER.cover }} style={styles.coverImage} />
+          <LinearGradient 
+            colors={['rgba(0,0,0,0.3)', 'rgba(18,18,18,0.95)']} 
+            style={styles.coverGradient} 
+          />
+          <View style={styles.coverHeader}>
+            <View style={styles.headerActions}>
+              <TouchableOpacity style={styles.iconBtn} onPress={() => router.push('/wallet')}>
+                <Feather name="credit-card" size={18} color="#FFF" />
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => router.push('/settings')}><Feather name="settings" size={18} color="#FFF" /></TouchableOpacity>
+            </View>
+          </SafeAreaView>
+        </View>
+
+        {/* Avatar + Info */}
+        <View style={styles.avatarSection}>
+          <View style={styles.avatarWrap}>
+            <Image source={{ uri: MOCK_USER.avatar }} style={styles.avatar} />
+            <TouchableOpacity style={styles.cameraBadge}>
+              <Feather name="camera" size={12} color="#000" />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.nameRow}>
+            <Text style={styles.userName}>{MOCK_USER.name}</Text>
+            <View style={styles.verifiedBadge}>
+              <Feather name="check" size={9} color="#000" />
+            </View>
+          </View>
+          <Text style={styles.userHandle}>{MOCK_USER.username}</Text>
+          <Text style={styles.userBio}>{MOCK_USER.bio}</Text>
+          
+          <View style={styles.metaRow}>
+            <Text style={styles.metaText}>{MOCK_USER.country}</Text>
+            <View style={styles.metaDot} />
+            <Text style={styles.metaText}>{MOCK_USER.age} yrs</Text>
+          </View>
+        </View>
+
+        {/* Clickable Stats */}
+        <View style={styles.statsRow}>
+          <TouchableOpacity style={styles.statItem} onPress={() => setFollowModal('followers')}>
+            <Text style={styles.statValue}>{MOCK_USER.followers}</Text>
+            <Text style={styles.statLabel}>Followers</Text>
+          </TouchableOpacity>
+          <View style={styles.statDivider} />
+          <TouchableOpacity style={styles.statItem} onPress={() => setFollowModal('following')}>
+            <Text style={styles.statValue}>{MOCK_USER.following}</Text>
+            <Text style={styles.statLabel}>Following</Text>
+          </TouchableOpacity>
+          <View style={styles.statDivider} />
+          <TouchableOpacity style={styles.statItem} onPress={() => router.push('/earnings')}>
+            <Text style={[styles.statValue, { color: COLORS.primary }]}>{MOCK_USER.earnings}</Text>
+            <Text style={styles.statLabel}>Earnings</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Profile actions */}
+        <View style={styles.actionRow}>
+          <TouchableOpacity
+            style={styles.actionPrimary}
+            onPress={() => router.push('/(tabs)/golive')}
+            activeOpacity={0.85}
+          >
+            <Feather name="video" size={14} color="#000" />
+            <Text style={styles.actionPrimaryText}>Go Live</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.actionSecondary}
+            onPress={() => router.push('/edit-profile')}
+            activeOpacity={0.85}
+          >
+            <Feather name="edit-2" size={13} color={COLORS.textPrimary} />
+            <Text style={styles.actionSecondaryText}>Edit</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.actionSecondary}
+            onPress={() => setUploadModal(true)}
+            activeOpacity={0.85}
+          >
+            <Feather name="upload" size={13} color={COLORS.textPrimary} />
+            <Text style={styles.actionSecondaryText}>Upload</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Tabs */}
+        <View style={styles.tabsRow}>
+          {(['videos', 'lives', 'about'] as const).map((tab) => (
+            <TouchableOpacity 
+              key={tab}
+              style={[styles.tab, activeTab === tab && styles.tabActive]}
+              onPress={() => setActiveTab(tab)}
+            >
+              <Feather 
+                name={tab === 'videos' ? 'grid' : tab === 'lives' ? 'radio' : 'info'} 
+                size={13} 
+                color={activeTab === tab ? COLORS.textPrimary : COLORS.textSecondary} 
+              />
+              <Text style={[styles.tabText, activeTab === tab && styles.tabTextActive]}>
+                {tab.charAt(0).toUpperCase() + tab.slice(1)}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {/* Content */}
+        {activeTab === 'videos' && (
+          <>
+            <FlatList
+              data={MOCK_VIDEOS}
+              keyExtractor={(item) => item.id}
+              renderItem={renderVideo}
+              numColumns={3}
+              columnWrapperStyle={styles.gridRow}
+              scrollEnabled={false}
+            />
+            <TouchableOpacity style={styles.uploadMoreBtn} onPress={() => setUploadModal(true)}>
+              <Feather name="plus" size={14} color={COLORS.primary} />
+              <Text style={styles.uploadMoreText}>Upload More Videos</Text>
+            </TouchableOpacity>
+          </>
+        )}
+
+        {activeTab === 'lives' && (
+          <View style={styles.emptyState}>
+            <View style={styles.emptyIconWrap}>
+              <Feather name="radio" size={32} color={COLORS.primary} />
+            </View>
+            <Text style={styles.emptyTitle}>No live recordings yet</Text>
+            <Text style={styles.emptySubtext}>Start a live stream to build your audience</Text>
+            <TouchableOpacity style={styles.goLiveBig} onPress={() => router.push('/(tabs)/golive')}>
+              <Feather name="video" size={14} color="#000" style={{ marginRight: 6 }} />
+              <Text style={styles.goLiveBigText}>Go Live Now</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {activeTab === 'about' && (
+          <View style={styles.aboutContainer}>
+            <View style={styles.aboutItem}>
+              <Feather name="mail" size={14} color={COLORS.primary} />
+              <Text style={styles.aboutText}>victor@example.com</Text>
+            </View>
+            <View style={styles.aboutItem}>
+              <Feather name="phone" size={14} color={COLORS.primary} />
+              <Text style={styles.aboutText}>+254 717 140 342</Text>
+            </View>
+            <View style={styles.aboutItem}>
+              <Feather name="calendar" size={14} color={COLORS.primary} />
+              <Text style={styles.aboutText}>Joined November 2026</Text>
+            </View>
+            <View style={styles.aboutItem}>
+              <Feather name="map-pin" size={14} color={COLORS.primary} />
+              <Text style={styles.aboutText}>Nairobi, Kenya</Text>
+            </View>
+          </View>
+        )}
+
+        <View style={{ height: 40 }} />
+      </ScrollView>
+
+      {/* Followers / Following Modal */}
+      <Modal visible={followModal !== null} transparent animationType="slide" onRequestClose={() => setFollowModal(null)}>
+        <View style={styles.modalOverlay}>
+          <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={() => setFollowModal(null)} />
+          <View style={styles.modalContent}>
+            <View style={styles.modalHandle} />
+            <View style={styles.modalHeader}>
+              <View style={styles.modalTabs}>
+                <TouchableOpacity 
+                  style={[styles.modalTab, followModal === 'followers' && styles.modalTabActive]}
+                  onPress={() => setFollowModal('followers')}
+                >
+                  <Text style={[styles.modalTabText, followModal === 'followers' && styles.modalTabTextActive]}>
+                    Followers
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity 
+                  style={[styles.modalTab, followModal === 'following' && styles.modalTabActive]}
+                  onPress={() => setFollowModal('following')}
+                >
+                  <Text style={[styles.modalTabText, followModal === 'following' && styles.modalTabTextActive]}>
+                    Following
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              <TouchableOpacity onPress={() => setFollowModal(null)}>
+                <Feather name="x" size={18} color={COLORS.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <FlatList
+              data={MOCK_FOLLOWERS}
+              keyExtractor={(item) => item.id}
+              renderItem={renderFollowRow}
+              contentContainerStyle={{ paddingBottom: 20 }}
+            />
+          </View>
+        </View>
+      </Modal>
+
+      {/* Upload Modal */}
+      <Modal visible={uploadModal} transparent animationType="slide" onRequestClose={() => setUploadModal(false)}>
+        <View style={styles.modalOverlay}>
+          <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={() => setUploadModal(false)} />
+          <View style={styles.modalContent}>
+            <View style={styles.modalHandle} />
+            <Text style={styles.uploadTitle}>Upload Video</Text>
+            <Text style={styles.uploadSubtitle}>Choose how you want to upload</Text>
+            
+            <TouchableOpacity style={styles.uploadOption}>
+              <View style={styles.uploadIconWrap}>
+                <Feather name="video" size={20} color={COLORS.primary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.uploadOptionTitle}>Record New</Text>
+                <Text style={styles.uploadOptionDesc}>Use camera to record</Text>
+              </View>
+              <Feather name="chevron-right" size={16} color={COLORS.textSecondary} />
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.uploadOption}>
+              <View style={styles.uploadIconWrap}>
+                <Feather name="image" size={20} color={COLORS.primary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.uploadOptionTitle}>From Gallery</Text>
+                <Text style={styles.uploadOptionDesc}>Pick existing video</Text>
+              </View>
+              <Feather name="chevron-right" size={16} color={COLORS.textSecondary} />
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.uploadOption}>
+              <View style={styles.uploadIconWrap}>
+                <Feather name="folder" size={20} color={COLORS.primary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.uploadOptionTitle}>From Files</Text>
+                <Text style={styles.uploadOptionDesc}>Browse device storage</Text>
+              </View>
+              <Feather name="chevron-right" size={16} color={COLORS.textSecondary} />
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: COLORS.background },
+
+  // Cover
+  coverContainer: { height: 142, position: 'relative', overflow: 'hidden' },
+  coverImage: { width: '100%', height: '100%' },
+  coverGradient: { ...StyleSheet.absoluteFillObject },
+  coverHeader: { position: 'absolute', top: 0, right: 0, left: 0 },
+  headerActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: SPACING.sm, paddingHorizontal: SPACING.lg, paddingTop: SPACING.sm },
+  iconBtn: { width: 32, height: 32, borderRadius: 16, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center' },
+
+  // Avatar + Info
+  avatarSection: { paddingHorizontal: SPACING.lg, marginTop: -40 },
+  avatarWrap: { position: 'relative', alignSelf: 'flex-start', marginBottom: SPACING.sm },
+  avatar: { width: 82, height: 82, borderRadius: 41, borderWidth: 3.5, borderColor: COLORS.background },
+  cameraBadge: { position: 'absolute', bottom: 0, right: 0, width: 24, height: 24, borderRadius: 12, backgroundColor: COLORS.primary, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: COLORS.background },
+
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  userName: { fontSize: 21, fontWeight: '900', color: COLORS.textPrimary },
+  verifiedBadge: { width: 14, height: 14, borderRadius: 7, backgroundColor: COLORS.primary, alignItems: 'center', justifyContent: 'center' },
+  userHandle: { fontSize: 12, color: COLORS.textSecondary, marginTop: 1 },
+  userBio: { fontSize: 12, color: COLORS.textPrimary, lineHeight: 16, marginTop: 6 },
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 },
+  metaText: { color: COLORS.textSecondary, fontSize: 11 },
+  metaDot: { width: 3, height: 3, borderRadius: 1.5, backgroundColor: COLORS.textSecondary },
+
+  // Stats
+  statsRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: SPACING.lg, marginVertical: SPACING.sm, gap: SPACING.sm, backgroundColor: COLORS.surface, marginHorizontal: SPACING.lg, borderRadius: 12, paddingVertical: 8 },
+  statItem: { flex: 1, alignItems: 'center', paddingVertical: SPACING.sm },
+  statValue: { color: COLORS.textPrimary, fontSize: 16, fontWeight: '900' },
+  statLabel: { color: COLORS.textSecondary, fontSize: 10, marginTop: 2 },
+  statDivider: { width: 1, height: 26, backgroundColor: 'rgba(255,255,255,0.08)' },
+
+  // Action buttons
+  actionRow: { flexDirection: 'row', gap: 8, paddingHorizontal: SPACING.lg, marginBottom: SPACING.md },
+  actionPrimary: { flex: 1.15, flexDirection: 'row', backgroundColor: COLORS.primary, paddingVertical: 11, borderRadius: 9, alignItems: 'center', justifyContent: 'center', gap: 5 },
+  actionPrimaryText: { color: '#000', fontSize: 13, fontWeight: '800' },
+  actionSecondary: { flex: 1, flexDirection: 'row', backgroundColor: COLORS.surface, paddingVertical: 11, borderRadius: 9, alignItems: 'center', justifyContent: 'center', gap: 5, borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)' },
+  actionSecondaryText: { color: COLORS.textPrimary, fontSize: 13, fontWeight: '700' },
+
+  // Tabs
+  tabsRow: { flexDirection: 'row', marginTop: 4, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.07)' },
+  tab: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingVertical: SPACING.md },
+  tabActive: { borderBottomWidth: 2, borderBottomColor: COLORS.primary },
+  tabText: { color: COLORS.textSecondary, fontSize: 11, fontWeight: '600' },
+  tabTextActive: { color: COLORS.textPrimary, fontWeight: '800' },
+
+  // Grid
+  gridRow: { gap: SPACING.sm, marginBottom: SPACING.sm, paddingHorizontal: SPACING.lg },
+  videoCell: { width: GRID_ITEM_W, aspectRatio: 0.8, overflow: 'hidden', position: 'relative' },
+  videoThumb: { width: '100%', height: '100%' },
+  videoPlayOverlay: { position: 'absolute', top: '50%', left: '50%', transform: [{ translateX: -12 }, { translateY: -12 }], width: 24, height: 24, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center' },
+  videoViews: { position: 'absolute', bottom: 4, left: 4, flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: 'rgba(0,0,0,0.7)', paddingHorizontal: 5, paddingVertical: 2, borderRadius: 4 },
+  videoViewsText: { color: '#FFF', fontSize: 9, fontWeight: '700' },
+  uploadMoreBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginHorizontal: SPACING.lg, marginTop: SPACING.md, paddingVertical: 12, borderRadius: 12, borderWidth: 1, borderColor: COLORS.primary, borderStyle: 'dashed' },
+  uploadMoreText: { color: COLORS.primary, fontSize: 12, fontWeight: '700' },
+
+  // Empty state
+  emptyState: { alignItems: 'center', paddingVertical: 40, paddingHorizontal: SPACING.lg, minHeight: 320 },
+  emptyIconWrap: { width: 72, height: 72, borderRadius: 36, backgroundColor: 'rgba(255,122,0,0.12)', alignItems: 'center', justifyContent: 'center', marginBottom: SPACING.md },
+  emptyTitle: { color: COLORS.textPrimary, fontSize: 15, fontWeight: '800', marginTop: 4, textAlign: 'center' },
+  emptySubtext: { color: COLORS.textSecondary, fontSize: 12, marginTop: 6, textAlign: 'center', lineHeight: 16 },
+  goLiveBig: { flexDirection: 'row', backgroundColor: COLORS.primary, paddingHorizontal: 24, paddingVertical: 12, borderRadius: 10, marginTop: SPACING.lg, alignItems: 'center', justifyContent: 'center' },
+  goLiveBigText: { color: '#000', fontSize: 13, fontWeight: '900', letterSpacing: 0.5 },
+
+  // About
+  aboutContainer: { paddingHorizontal: SPACING.lg, paddingTop: SPACING.md },
+  aboutItem: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.05)' },
+  aboutText: { color: COLORS.textPrimary, fontSize: 13 },
+
+  // Modal shared
+  modalOverlay: { flex: 1, justifyContent: 'flex-end' },
+  modalBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.7)' },
+  modalContent: { backgroundColor: COLORS.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: SPACING.lg, paddingBottom: SPACING.xl, maxHeight: '80%' },
+  modalHandle: { width: 32, height: 3, borderRadius: 2, backgroundColor: COLORS.border, alignSelf: 'center', marginBottom: SPACING.md },
+
+  // Followers modal
+  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: SPACING.md },
+  modalTabs: { flexDirection: 'row', backgroundColor: COLORS.background, borderRadius: 10, padding: 3 },
+  modalTab: { paddingHorizontal: 16, paddingVertical: 7, borderRadius: 7 },
+  modalTabActive: { backgroundColor: COLORS.surface },
+  modalTabText: { color: COLORS.textSecondary, fontSize: 12, fontWeight: '600' },
+  modalTabTextActive: { color: COLORS.primary, fontWeight: '800' },
+
+  followRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, paddingVertical: SPACING.sm },
+  followAvatar: { width: 40, height: 40, borderRadius: 20, borderWidth: 1.5, borderColor: COLORS.primary },
+  followName: { color: COLORS.textPrimary, fontSize: 13, fontWeight: '700' },
+  followUsername: { color: COLORS.textSecondary, fontSize: 10, marginTop: 2 },
+  followBtn: { backgroundColor: COLORS.primary, paddingHorizontal: 12, paddingVertical: 5, borderRadius: 12 },
+  followBtnActive: { backgroundColor: 'transparent', borderWidth: 1, borderColor: COLORS.border },
+  followBtnText: { color: '#000', fontSize: 10, fontWeight: '800' },
+  followBtnTextActive: { color: COLORS.textPrimary },
+
+  // Upload modal
+  uploadTitle: { color: COLORS.textPrimary, fontSize: 16, fontWeight: '900', marginBottom: 2 },
+  uploadSubtitle: { color: COLORS.textSecondary, fontSize: 11, marginBottom: SPACING.md },
+  uploadOption: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, backgroundColor: COLORS.background, borderRadius: 12, padding: SPACING.md, marginBottom: 6 },
+  uploadIconWrap: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,122,0,0.15)', alignItems: 'center', justifyContent: 'center' },
+  uploadOptionTitle: { color: COLORS.textPrimary, fontSize: 13, fontWeight: '700' },
+  uploadOptionDesc: { color: COLORS.textSecondary, fontSize: 10, marginTop: 2 },
+});
