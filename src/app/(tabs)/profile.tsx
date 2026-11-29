@@ -1,4 +1,5 @@
-﻿import React, { useCallback, useState } from "react";
+﻿
+import React, { useCallback, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -24,7 +25,7 @@ const C = {
   panel2: "#191C21",
   border: "#282C33",
   orange: "#FF9626",
-  gold: "#F5B94C",
+  orangeLight: "#FFB15C",
   white: "#FFFFFF",
   muted: "#92969F",
   green: "#35C98A",
@@ -50,7 +51,15 @@ type ProfileData = {
   banner_url?: string | null;
 };
 
-type VerificationStatus = "pending" | "approved" | "rejected" | null;
+type MinuteWallet = {
+  free_seconds: number;
+  paid_seconds: number;
+};
+
+type ActiveSession = {
+  id: string;
+  title: string | null;
+};
 
 type MenuRowProps = {
   icon: keyof typeof Feather.glyphMap;
@@ -59,6 +68,26 @@ type MenuRowProps = {
   color?: string;
   onPress: () => void;
 };
+
+function getErrorMessage(error: unknown): string {
+  if (error && typeof error === "object") {
+    const value = error as Record<string, unknown>;
+    const parts = [
+      value.message,
+      value.details,
+      value.hint,
+      value.code ? `Code: ${value.code}` : null,
+    ]
+      .filter((item) => typeof item === "string" && item.trim())
+      .map(String);
+
+    if (parts.length) return parts.join("\n");
+  }
+
+  if (typeof error === "string" && error.trim()) return error;
+
+  return "An unexpected error occurred. Please try again.";
+}
 
 function MenuRow({
   icon,
@@ -69,10 +98,7 @@ function MenuRow({
 }: MenuRowProps) {
   return (
     <Pressable
-      style={({ pressed }) => [
-        styles.menuRow,
-        pressed && styles.pressed,
-      ]}
+      style={({ pressed }) => [styles.menuRow, pressed && styles.pressed]}
       onPress={onPress}
     >
       <View style={[styles.menuIcon, { backgroundColor: `${color}18` }]}>
@@ -89,19 +115,74 @@ function MenuRow({
   );
 }
 
+function formatTime(seconds: number) {
+  const safeSeconds = Math.max(0, Math.floor(seconds || 0));
+  const minutes = Math.floor(safeSeconds / 60);
+  const remainingSeconds = safeSeconds % 60;
+
+  if (minutes === 0) return `${remainingSeconds}s`;
+  if (remainingSeconds === 0) return `${minutes} min`;
+
+  return `${minutes}m ${remainingSeconds}s`;
+}
+
+function getImageType(asset: ImagePicker.ImagePickerAsset) {
+  const suppliedMime = asset.mimeType?.toLowerCase();
+  const fileName = asset.fileName?.toLowerCase() || "";
+
+  if (suppliedMime === "image/png" || fileName.endsWith(".png")) {
+    return { mimeType: "image/png", extension: "png" };
+  }
+
+  if (suppliedMime === "image/webp" || fileName.endsWith(".webp")) {
+    return { mimeType: "image/webp", extension: "webp" };
+  }
+
+  if (
+    suppliedMime === "image/heic" ||
+    suppliedMime === "image/heif" ||
+    fileName.endsWith(".heic") ||
+    fileName.endsWith(".heif")
+  ) {
+    return {
+      mimeType: suppliedMime || "image/heic",
+      extension: fileName.endsWith(".heif") ? "heif" : "heic",
+    };
+  }
+
+  if (
+    suppliedMime &&
+    suppliedMime !== "image/jpeg" &&
+    suppliedMime !== "image/jpg"
+  ) {
+    throw new Error(`Unsupported image format: ${suppliedMime}`);
+  }
+
+  return { mimeType: "image/jpeg", extension: "jpg" };
+}
+
 export default function ProfileScreen() {
   const router = useRouter();
 
+  const imagePickerBusyRef = useRef<"avatar" | "cover" | null>(null);
+
   const [profile, setProfile] = useState<ProfileData | null>(null);
   const [email, setEmail] = useState("");
-  const [verification, setVerification] =
-    useState<VerificationStatus>(null);
   const [liveCount, setLiveCount] = useState(0);
+  const [activeSession, setActiveSession] =
+    useState<ActiveSession | null>(null);
+
+  const [minuteWallet, setMinuteWallet] = useState<MinuteWallet>({
+    free_seconds: 0,
+    paid_seconds: 0,
+  });
+
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
   const [avatarUploading, setAvatarUploading] = useState(false);
+  const [coverUploading, setCoverUploading] = useState(false);
 
   const loadProfile = useCallback(async () => {
     try {
@@ -123,8 +204,9 @@ export default function ProfileScreen() {
 
       const [
         profileResult,
-        verificationResult,
         sessionsResult,
+        activeSessionResult,
+        walletResult,
       ] = await Promise.all([
         supabase
           .from("profiles")
@@ -133,21 +215,31 @@ export default function ProfileScreen() {
           .maybeSingle(),
 
         supabase
-          .from("creator_verifications")
-          .select("status")
-          .eq("user_id", user.id)
-          .maybeSingle(),
-
-        supabase
           .from("live_sessions")
           .select("id", { count: "exact", head: true })
           .eq("creator_id", user.id)
           .eq("status", "ended"),
+
+        supabase
+          .from("live_sessions")
+          .select("id,title")
+          .eq("creator_id", user.id)
+          .eq("status", "live")
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+
+        supabase
+          .from("minute_wallets")
+          .select("free_seconds,paid_seconds")
+          .eq("user_id", user.id)
+          .maybeSingle(),
       ]);
 
       if (profileResult.error) throw profileResult.error;
-      if (verificationResult.error) throw verificationResult.error;
       if (sessionsResult.error) throw sessionsResult.error;
+      if (activeSessionResult.error) throw activeSessionResult.error;
+      if (walletResult.error) throw walletResult.error;
 
       const record = profileResult.data as ProfileData | null;
       const metadata = user.user_metadata || {};
@@ -160,6 +252,7 @@ export default function ProfileScreen() {
           age_verified: null,
           coins: null,
         }),
+        email: record?.email || user.email || null,
         avatar_url:
           record?.avatar_url ||
           record?.profile_image_url ||
@@ -176,22 +269,31 @@ export default function ProfileScreen() {
           null,
         username: record?.username || metadata.username || null,
         bio: record?.bio || metadata.bio || null,
-        instagram_url: record?.instagram_url || metadata.instagram_url || null,
-        tiktok_url: record?.tiktok_url || metadata.tiktok_url || null,
-        youtube_url: record?.youtube_url || metadata.youtube_url || null,
+        instagram_url:
+          record?.instagram_url || metadata.instagram_url || null,
+        tiktok_url:
+          record?.tiktok_url || metadata.tiktok_url || null,
+        youtube_url:
+          record?.youtube_url || metadata.youtube_url || null,
       });
 
-      setVerification(
-        (verificationResult.data?.status as VerificationStatus) || null
+      setLiveCount(sessionsResult.count || 0);
+
+      setActiveSession(
+        activeSessionResult.data
+          ? {
+              id: activeSessionResult.data.id,
+              title: activeSessionResult.data.title,
+            }
+          : null
       );
 
-      setLiveCount(sessionsResult.count || 0);
+      setMinuteWallet({
+        free_seconds: Number(walletResult.data?.free_seconds || 0),
+        paid_seconds: Number(walletResult.data?.paid_seconds || 0),
+      });
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to load your profile."
-      );
+      setError(getErrorMessage(err));
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -200,65 +302,76 @@ export default function ProfileScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      loadProfile();
+      void loadProfile();
     }, [loadProfile])
   );
 
-  const changeAvatar = async () => {
-    if (avatarUploading) return;
+  // Open the gallery immediately. Authentication and uploads happen
+  // only after an image has been selected.
+  const uploadProfileImage = async (imageType: "avatar" | "cover") => {
+    if (imagePickerBusyRef.current) return;
+
+    imagePickerBusyRef.current = imageType;
+
+    if (imageType === "avatar") {
+      setAvatarUploading(true);
+    } else {
+      setCoverUploading(true);
+    }
+
+    let uploadedFilePath: string | null = null;
 
     try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"],
+        allowsEditing: false,
+        quality: 1,
+      });
+
+      if (result.canceled || !result.assets?.length) return;
+
+      const asset = result.assets[0];
+
+      if (!asset.uri) {
+        throw new Error(
+          "The selected image does not have a readable file URI."
+        );
+      }
+
       const { data: authData, error: authError } =
         await supabase.auth.getUser();
 
       if (authError) throw authError;
 
       const user = authData.user;
+
       if (!user) {
-        Alert.alert("Sign in required", "Please sign in to change your photo.");
-        return;
-      }
-
-      const permission =
-        await ImagePicker.requestMediaLibraryPermissionsAsync();
-
-      if (!permission.granted) {
         Alert.alert(
-          "Photo permission required",
-          "Allow EntStream to access your photos so you can select an avatar."
+          "Sign in required",
+          "Please sign in to update your profile."
         );
         return;
       }
 
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ["images"],
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.9,
-      });
+      const { mimeType, extension } = getImageType(asset);
+      const response = await fetch(asset.uri);
 
-      if (result.canceled || !result.assets?.length) return;
-
-      setAvatarUploading(true);
-
-      const asset = result.assets[0];
-      const mimeType = asset.mimeType || "image/jpeg";
-
-      if (!["image/jpeg", "image/png", "image/webp"].includes(mimeType)) {
-        throw new Error("Please choose a JPG, PNG or WEBP image.");
+      if (!response.ok) {
+        throw new Error(
+          `Could not read the selected image. File request returned ${response.status}.`
+        );
       }
 
-      const extension =
-        mimeType === "image/png"
-          ? "png"
-          : mimeType === "image/webp"
-          ? "webp"
-          : "jpg";
-
-      const response = await fetch(asset.uri);
       const arrayBuffer = await response.arrayBuffer();
 
-      const filePath = `${user.id}/avatar-${Date.now()}.${extension}`;
+      if (!arrayBuffer || arrayBuffer.byteLength === 0) {
+        throw new Error(
+          "The selected image is empty or could not be read."
+        );
+      }
+
+      const filePath =
+        `${user.id}/${imageType}-${Date.now()}.${extension}`;
 
       const { error: uploadError } = await supabase.storage
         .from("profile-media")
@@ -268,16 +381,46 @@ export default function ProfileScreen() {
           cacheControl: "3600",
         });
 
-      if (uploadError) throw uploadError;
+      if (uploadError) {
+        throw new Error(
+          `Storage upload failed:\n${getErrorMessage(uploadError)}`
+        );
+      }
+
+      uploadedFilePath = filePath;
 
       const { data: publicData } = supabase.storage
         .from("profile-media")
         .getPublicUrl(filePath);
 
-      const avatarUrl = publicData.publicUrl;
+      const imageUrl = publicData?.publicUrl;
+
+      if (!imageUrl) {
+        throw new Error("Supabase did not return a public image URL.");
+      }
+
       const metadata = user.user_metadata || {};
 
-      // Preserve the other profile details while changing only the avatar.
+      const avatarUrl =
+        imageType === "avatar"
+          ? imageUrl
+          : profile?.avatar_url ||
+            profile?.profile_image_url ||
+            profile?.photo_url ||
+            metadata.avatar_url ||
+            metadata.picture ||
+            null;
+
+      const coverUrl =
+        imageType === "cover"
+          ? imageUrl
+          : profile?.cover_image_url ||
+            profile?.cover_url ||
+            profile?.banner_url ||
+            metadata.cover_image_url ||
+            metadata.cover_url ||
+            null;
+
       const { error: profileError } = await supabase.rpc(
         "update_my_entstream_profile",
         {
@@ -290,39 +433,75 @@ export default function ProfileScreen() {
           p_phone: profile?.phone || user.phone || null,
           p_bio: profile?.bio || metadata.bio || null,
           p_avatar_url: avatarUrl,
-          p_cover_url:
-            profile?.cover_url || profile?.cover_image_url || null,
+          p_cover_url: coverUrl,
           p_instagram_url: profile?.instagram_url || null,
           p_tiktok_url: profile?.tiktok_url || null,
           p_youtube_url: profile?.youtube_url || null,
         }
       );
 
-      if (profileError) throw profileError;
+      if (profileError) {
+        throw new Error(
+          `Profile database update failed:\n${getErrorMessage(profileError)}`
+        );
+      }
 
-      setProfile((current) =>
-        current
-          ? {
-              ...current,
-              avatar_url: avatarUrl,
-              profile_image_url: null,
-              photo_url: null,
-            }
-          : current
-      );
+      setProfile((current) => ({
+        ...(current || {
+          full_name: null,
+          phone: user.phone || null,
+          email: user.email || null,
+          age_verified: null,
+          coins: null,
+        }),
+        avatar_url: avatarUrl,
+        cover_image_url: coverUrl,
+        profile_image_url: null,
+        photo_url: null,
+        cover_url: null,
+        banner_url: null,
+      }));
 
-      Alert.alert("Photo updated", "Your profile picture has been updated.");
-    } catch (err) {
+      uploadedFilePath = null;
+
       Alert.alert(
-        "Upload failed",
-        err instanceof Error
-          ? err.message
-          : "Unable to update your profile picture."
+        imageType === "avatar" ? "Photo updated" : "Cover updated",
+        imageType === "avatar"
+          ? "Your profile picture has been updated."
+          : "Your profile cover has been updated."
       );
+    } catch (err) {
+      const message = getErrorMessage(err);
+
+      if (uploadedFilePath) {
+        const { error: cleanupError } = await supabase.storage
+          .from("profile-media")
+          .remove([uploadedFilePath]);
+
+        if (cleanupError) {
+          console.warn(
+            "[EntStream Profile] Uploaded image cleanup failed:",
+            getErrorMessage(cleanupError)
+          );
+        }
+      }
+
+      console.error(
+        `[EntStream Profile] ${imageType} upload failed:`,
+        err
+      );
+
+      Alert.alert("Unable to update profile image", message);
     } finally {
+      imagePickerBusyRef.current = null;
       setAvatarUploading(false);
+      setCoverUploading(false);
     }
   };
+
+  const changeAvatar = () => uploadProfileImage("avatar");
+  const changeCover = () => uploadProfileImage("cover");
+
   const openSocialLink = (value: string) => {
     const trimmed = value.trim();
     const url = /^https?:\/\//i.test(trimmed)
@@ -330,9 +509,13 @@ export default function ProfileScreen() {
       : `https://${trimmed}`;
 
     Linking.openURL(url).catch(() => {
-      Alert.alert("Unable to open link", "This social profile link could not be opened.");
+      Alert.alert(
+        "Unable to open link",
+        "This social profile link could not be opened."
+      );
     });
   };
+
   const displayName =
     profile?.full_name?.trim() || "EntStream member";
 
@@ -356,23 +539,8 @@ export default function ProfileScreen() {
     profile?.banner_url ||
     null;
 
-  const verificationLabel =
-    verification === "approved"
-      ? "Verified creator"
-      : verification === "pending"
-      ? "Verification pending"
-      : verification === "rejected"
-      ? "Verification rejected"
-      : "Become a verified creator";
-
-  const verificationColor =
-    verification === "approved"
-      ? C.green
-      : verification === "pending"
-      ? C.gold
-      : verification === "rejected"
-      ? C.red
-      : C.orange;
+  const totalSeconds =
+    minuteWallet.free_seconds + minuteWallet.paid_seconds;
 
   const handleSignOut = () => {
     Alert.alert(
@@ -386,6 +554,7 @@ export default function ProfileScreen() {
           onPress: async () => {
             try {
               setSigningOut(true);
+
               const { error: signOutError } =
                 await supabase.auth.signOut();
 
@@ -393,12 +562,7 @@ export default function ProfileScreen() {
 
               router.replace("/welcome");
             } catch (err) {
-              Alert.alert(
-                "Sign out failed",
-                err instanceof Error
-                  ? err.message
-                  : "Please try again."
-              );
+              Alert.alert("Sign out failed", getErrorMessage(err));
             } finally {
               setSigningOut(false);
             }
@@ -408,60 +572,87 @@ export default function ProfileScreen() {
     );
   };
 
+  const handleLivePress = () => {
+    if (activeSession) {
+      router.push({
+        pathname: "/broadcast",
+        params: { sessionId: activeSession.id },
+      });
+      return;
+    }
+
+    router.push("/golive");
+  };
+
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
       <StatusBar barStyle="light-content" />
 
-      
-        {/* Page header */}
-        <View style={styles.header}>
-          <View>
-            
-            <Text style={styles.headerTitle}>Profile</Text>
-          </View>
+      <View style={styles.header}>
+        <Text style={styles.headerTitle}>Profile</Text>
 
-          <View style={styles.headerActions}>
-            <Pressable
-              style={styles.headerButton}
-              onPress={() => router.push("/wallet")}
-            >
-              <Feather name="credit-card" size={18} color={C.white} />
-            </Pressable>
+        <View style={styles.headerActions}>
+          <Pressable
+            style={styles.headerButton}
+            onPress={() => router.push("/wallet")}
+          >
+            <Feather name="credit-card" size={18} color={C.white} />
+          </Pressable>
 
-            <Pressable
-              style={styles.headerButton}
-              onPress={() => router.push("/settings")}
-            >
-              <Feather name="settings" size={18} color={C.white} />
-            </Pressable>
-          </View>
+          <Pressable
+            style={styles.headerButton}
+            onPress={() => router.push("/settings")}
+          >
+            <Feather name="settings" size={18} color={C.white} />
+          </Pressable>
         </View>
+      </View>
 
-        {loading ? (
-          <View style={styles.loading}>
-            <ActivityIndicator size="large" color={C.orange} />
-            <Text style={styles.loadingText}>Loading your profile...</Text>
-          </View>
-        ) : (
-          <>
-            {error ? (
-              <View style={styles.errorBox}>
-                <Feather name="alert-circle" size={17} color={C.orange} />
-                <Text style={styles.errorText}>{error}</Text>
-                <Pressable onPress={loadProfile}>
-                  <Text style={styles.retry}>Retry</Text>
-                </Pressable>
-              </View>
-            ) : null}
+      {loading ? (
+        <View style={styles.loading}>
+          <ActivityIndicator size="large" color={C.orange} />
+          <Text style={styles.loadingText}>Loading your profile...</Text>
+        </View>
+      ) : (
+        <>
+          {error ? (
+            <View style={styles.errorBox}>
+              <Feather name="alert-circle" size={17} color={C.orange} />
+              <Text style={styles.errorText}>{error}</Text>
+              <Pressable
+                onPress={() => {
+                  setRefreshing(true);
+                  void loadProfile();
+                }}
+              >
+                <Text style={styles.retry}>Retry</Text>
+              </Pressable>
+            </View>
+          ) : null}
 
-            {/* Profile cover and avatar */}
+          <ScrollView
+            style={styles.scroll}
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.scrollContent}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => {
+                  setRefreshing(true);
+                  void loadProfile();
+                }}
+                tintColor={C.orange}
+                colors={[C.orange]}
+              />
+            }
+          >
             <View style={styles.heroCard}>
               <View style={styles.coverContainer}>
                 {coverUri ? (
                   <Image
                     source={{ uri: coverUri }}
                     style={styles.coverImage}
-                    resizeMode="cover"
+                    resizeMode="contain"
                   />
                 ) : (
                   <View style={styles.coverFallback}>
@@ -480,9 +671,27 @@ export default function ProfileScreen() {
                 <View style={styles.coverTop}>
                   <View style={styles.liveMemberTag}>
                     <View style={styles.onlineDot} />
-                    
+                    <Text style={styles.liveMemberText}>YOUR PROFILE</Text>
                   </View>
                 </View>
+
+                <Pressable
+                  style={styles.coverCameraButton}
+                  onPress={changeCover}
+                  disabled={coverUploading || avatarUploading}
+                  accessibilityRole="button"
+                  accessibilityLabel="Upload a new cover photo"
+                >
+                  {coverUploading ? (
+                    <ActivityIndicator size="small" color="#08090B" />
+                  ) : (
+                    <Feather name="camera" size={16} color="#08090B" />
+                  )}
+
+                  <Text style={styles.coverCameraText}>
+                    {coverUploading ? "Uploading" : "Edit cover"}
+                  </Text>
+                </Pressable>
               </View>
 
               <View style={styles.identitySection}>
@@ -492,7 +701,7 @@ export default function ProfileScreen() {
                       <Image
                         source={{ uri: avatarUri }}
                         style={styles.avatarImage}
-                        resizeMode="cover"
+                        resizeMode="contain"
                       />
                     ) : (
                       <Text style={styles.avatarInitials}>{initials}</Text>
@@ -502,7 +711,7 @@ export default function ProfileScreen() {
                   <Pressable
                     style={styles.cameraButton}
                     onPress={changeAvatar}
-                    disabled={avatarUploading}
+                    disabled={avatarUploading || coverUploading}
                     accessibilityRole="button"
                     accessibilityLabel="Upload a new profile photo"
                   >
@@ -515,19 +724,9 @@ export default function ProfileScreen() {
                 </View>
 
                 <View style={styles.identityDetails}>
-                  <View style={styles.nameRow}>
-                    <Text style={styles.name} numberOfLines={1}>
-                      {displayName}
-                    </Text>
-
-                    {verification === "approved" && (
-                      <Feather
-                        name="check-circle"
-                        size={17}
-                        color={C.orange}
-                      />
-                    )}
-                  </View>
+                  <Text style={styles.name} numberOfLines={1}>
+                    {displayName}
+                  </Text>
 
                   {profile?.username?.trim() ? (
                     <Text style={styles.username} numberOfLines={1}>
@@ -548,40 +747,9 @@ export default function ProfileScreen() {
               <View style={styles.bioRow}>
                 <Text style={styles.bio}>
                   {profile?.bio?.trim() ||
-                    (verification === "approved"
-                      ? "Verified EntStream creator"
-                      : "Live your moment on EntStream")}
+                    "Live your moment on EntStream"}
                 </Text>
-
-                <View
-                  style={[
-                    styles.statusBadge,
-                    { backgroundColor: `${verificationColor}18` },
-                  ]}
-                >
-                  <View
-                    style={[
-                      styles.statusDot,
-                      { backgroundColor: verificationColor },
-                    ]}
-                  />
-                  <Text
-                    style={[
-                      styles.statusText,
-                      { color: verificationColor },
-                    ]}
-                  >
-                    {verification === "approved"
-                      ? "VERIFIED"
-                      : verification === "pending"
-                      ? "PENDING"
-                      : verification === "rejected"
-                      ? "REVIEW NEEDED"
-                      : "MEMBER"}
-                  </Text>
-                </View>
               </View>
-
 
               {(profile?.instagram_url?.trim() ||
                 profile?.tiktok_url?.trim() ||
@@ -618,6 +786,7 @@ export default function ProfileScreen() {
                   ) : null}
                 </View>
               ) : null}
+
               <Pressable
                 style={styles.editButton}
                 onPress={() => router.push("/edit-profile")}
@@ -627,23 +796,60 @@ export default function ProfileScreen() {
               </Pressable>
             </View>
 
-            <ScrollView
-              style={{ flex: 1 }}
-              showsVerticalScrollIndicator={false}
-              contentContainerStyle={{ paddingBottom: 28 }}
-              refreshControl={
-                <RefreshControl
-                  refreshing={refreshing}
-                  onRefresh={() => {
-                    setRefreshing(true);
-                    loadProfile();
-                  }}
-                  tintColor={C.orange}
-                  colors={[C.orange]}
-                />
-              }
+            <Pressable
+              style={styles.minutesCard}
+              onPress={() => router.push("/wallet")}
             >
-            {/* Actual account statistics */}
+              <View style={styles.minutesHeader}>
+                <View style={styles.minutesIcon}>
+                  <Feather name="clock" size={19} color={C.orange} />
+                </View>
+
+                <View style={styles.minutesHeading}>
+                  <Text style={styles.minutesTitle}>MINUTE BALANCE</Text>
+                  <Text style={styles.minutesSubtitle}>
+                    Shared across watching and broadcasting
+                  </Text>
+                </View>
+
+                <Feather name="chevron-right" size={19} color={C.muted} />
+              </View>
+
+              <View style={styles.minutesTotalRow}>
+                <Text style={styles.minutesTotal}>
+                  {formatTime(totalSeconds)}
+                </Text>
+                <Text style={styles.minutesAvailable}>AVAILABLE</Text>
+              </View>
+
+              <View style={styles.minutesBreakdown}>
+                <View style={styles.minuteType}>
+                  <View style={styles.freeDot} />
+                  <View style={styles.minuteTypeText}>
+                    <Text style={styles.minuteTypeLabel}>Free minutes</Text>
+                    <Text style={styles.minuteTypeValue}>
+                      {formatTime(minuteWallet.free_seconds)}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.minuteType}>
+                  <View style={styles.paidDot} />
+                  <View style={styles.minuteTypeText}>
+                    <Text style={styles.minuteTypeLabel}>Paid minutes</Text>
+                    <Text style={styles.minuteTypeValue}>
+                      {formatTime(minuteWallet.paid_seconds)}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+
+              <Text style={styles.minutesFootnote}>
+                Free minutes are used first. Your balance updates as you use
+                EntStream.
+              </Text>
+            </Pressable>
+
             <View style={styles.statsRow}>
               <View style={styles.statCard}>
                 <View style={styles.statIcon}>
@@ -655,70 +861,50 @@ export default function ProfileScreen() {
 
               <View style={styles.statCard}>
                 <View style={styles.statIcon}>
-                  <Feather name="circle" size={17} color={C.gold} />
+                  <Feather name="circle" size={17} color={C.orangeLight} />
                 </View>
                 <Text style={styles.statValue}>
                   {(profile?.coins ?? 0).toLocaleString()}
                 </Text>
                 <Text style={styles.statLabel}>Coins</Text>
               </View>
-
-              <View style={styles.statCard}>
-                <View style={styles.statIcon}>
-                  <Feather
-                    name="shield"
-                    size={17}
-                    color={profile?.age_verified ? C.green : C.muted}
-                  />
-                </View>
-                <Text style={styles.statValueSmall}>
-                  {profile?.age_verified ? "Verified" : "Pending"}
-                </Text>
-                <Text style={styles.statLabel}>Age status</Text>
-              </View>
             </View>
 
-            {/* Main actions */}
+            {/* There is only one live-session action on this screen. */}
             <View style={styles.actionRow}>
               <Pressable
                 style={styles.primaryAction}
-                onPress={() => router.push("/golive")}
+                onPress={handleLivePress}
               >
-                <Feather name="video" size={17} color="#17110A" />
-                <Text style={styles.primaryActionText}>Go Live</Text>
+                <Feather
+                  name={activeSession ? "radio" : "video"}
+                  size={17}
+                  color="#17110A"
+                />
+                <Text style={styles.primaryActionText}>
+                  {activeSession ? "Continue live session" : "Go Live"}
+                </Text>
               </Pressable>
-
-
             </View>
 
-            {/* Creator centre */}
+            {activeSession ? (
+              <View style={styles.activeSessionInfo}>
+                <View style={styles.activeSessionDot} />
+                <View style={styles.activeSessionTextWrap}>
+                  <Text style={styles.activeSessionTitle}>
+                    Your broadcast is still active
+                  </Text>
+                  <Text style={styles.activeSessionSubtitle} numberOfLines={1}>
+                    {activeSession.title || "Your live broadcast"}
+                  </Text>
+                </View>
+              </View>
+            ) : null}
+
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>CREATOR CENTRE</Text>
 
               <View style={styles.menuCard}>
-                <MenuRow
-                  icon="shield"
-                  title={verificationLabel}
-                  subtitle={
-                    verification === "approved"
-                      ? "Your creator verification is approved"
-                      : "Manage your creator verification"
-                  }
-                  color={verificationColor}
-                  onPress={() => router.push("/creator-verification")}
-                />
-
-                <View style={styles.menuDivider} />
-
-                <MenuRow
-                  icon="radio"
-                  title="Go Live"
-                  subtitle="Start a new live broadcast"
-                  onPress={() => router.push("/golive")}
-                />
-
-                <View style={styles.menuDivider} />
-
                 <MenuRow
                   icon="trending-up"
                   title="Earnings"
@@ -731,7 +917,7 @@ export default function ProfileScreen() {
                 <MenuRow
                   icon="credit-card"
                   title="Wallet"
-                  subtitle="Manage your balance and coins"
+                  subtitle="Manage your minute balance and coins"
                   onPress={() => router.push("/wallet")}
                 />
 
@@ -746,25 +932,10 @@ export default function ProfileScreen() {
               </View>
             </View>
 
-            {/* Account */}
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>ACCOUNT</Text>
 
               <View style={styles.menuCard}>
-                <MenuRow
-                  icon="user-check"
-                  title="Age verification"
-                  subtitle={
-                    profile?.age_verified
-                      ? "Your age verification is complete"
-                      : "Complete your age verification"
-                  }
-                  color={profile?.age_verified ? C.green : C.orange}
-                  onPress={() => router.push("/age-verification")}
-                />
-
-                <View style={styles.menuDivider} />
-
                 <MenuRow
                   icon="bell"
                   title="Notifications"
@@ -783,7 +954,6 @@ export default function ProfileScreen() {
               </View>
             </View>
 
-            {/* Sign out */}
             <Pressable
               style={styles.signOutButton}
               onPress={handleSignOut}
@@ -799,21 +969,17 @@ export default function ProfileScreen() {
               )}
             </Pressable>
 
-            <Text style={styles.footer}>
-              ENTSTREAM  ·  LIVE YOUR MOMENT
-            </Text>
-            </ScrollView>
-          </>
-        )}
+            <Text style={styles.footer}>ENTSTREAM · LIVE YOUR MOMENT</Text>
+          </ScrollView>
+        </>
+      )}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: C.bg,
-  },
+  container: { flex: 1, backgroundColor: C.bg },
+
   header: {
     paddingHorizontal: 18,
     paddingTop: 10,
@@ -822,22 +988,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
-  headerEyebrow: {
-    color: C.orange,
-    fontSize: 9,
-    fontWeight: "900",
-    letterSpacing: 2,
-    marginBottom: 4,
-  },
-  headerTitle: {
-    color: C.white,
-    fontSize: 25,
-    fontWeight: "900",
-  },
-  headerActions: {
-    flexDirection: "row",
-    gap: 9,
-  },
+  headerTitle: { color: C.white, fontSize: 25, fontWeight: "900" },
+  headerActions: { flexDirection: "row", gap: 9 },
   headerButton: {
     width: 39,
     height: 39,
@@ -848,43 +1000,36 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+
+  scroll: { flex: 1 },
+  scrollContent: { paddingBottom: 110 },
+
   loading: {
+    flex: 1,
     minHeight: 300,
     alignItems: "center",
     justifyContent: "center",
     gap: 12,
   },
-  loadingText: {
-    color: C.muted,
-    fontSize: 12,
-  },
+  loadingText: { color: C.muted, fontSize: 12 },
+
   errorBox: {
     marginHorizontal: 16,
     marginBottom: 14,
     padding: 13,
-    borderRadius: 0,
+    borderRadius: 10,
     backgroundColor: "#241713",
     flexDirection: "row",
     alignItems: "center",
     gap: 9,
   },
-  errorText: {
-    flex: 1,
-    color: C.white,
-    fontSize: 11,
-  },
-  retry: {
-    color: C.orange,
-    fontWeight: "800",
-    fontSize: 12,
-  },
+  errorText: { flex: 1, color: C.white, fontSize: 11 },
+  retry: { color: C.orange, fontWeight: "800", fontSize: 12 },
+
   heroCard: {
     marginHorizontal: 0,
     marginBottom: 17,
     backgroundColor: "transparent",
-    borderRadius: 0,
-    borderWidth: 0,
-    borderColor: "transparent",
     overflow: "visible",
   },
   coverContainer: {
@@ -892,11 +1037,11 @@ const styles = StyleSheet.create({
     height: 190,
     backgroundColor: "#17191E",
     overflow: "hidden",
-    borderRadius: 0,
   },
   coverImage: {
     width: "100%",
     height: "100%",
+    backgroundColor: "#17191E",
   },
   coverFallback: {
     flex: 1,
@@ -921,13 +1066,9 @@ const styles = StyleSheet.create({
   },
   coverShade: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: "rgba(0,0,0,0.17)",
+    backgroundColor: "rgba(0,0,0,0.10)",
   },
-  coverTop: {
-    position: "absolute",
-    top: 13,
-    left: 14,
-  },
+  coverTop: { position: "absolute", top: 13, left: 14 },
   liveMemberTag: {
     flexDirection: "row",
     alignItems: "center",
@@ -949,6 +1090,25 @@ const styles = StyleSheet.create({
     fontWeight: "900",
     letterSpacing: 1.2,
   },
+  coverCameraButton: {
+    position: "absolute",
+    right: 14,
+    bottom: 13,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+    paddingHorizontal: 12,
+    height: 34,
+    borderRadius: 18,
+    backgroundColor: C.orange,
+  },
+  coverCameraText: {
+    color: "#17110A",
+    fontSize: 10,
+    fontWeight: "900",
+  },
+
   identitySection: {
     flexDirection: "row",
     alignItems: "flex-end",
@@ -976,9 +1136,10 @@ const styles = StyleSheet.create({
   avatarImage: {
     width: "100%",
     height: "100%",
+    backgroundColor: "#292D34",
   },
   avatarInitials: {
-    color: C.gold,
+    color: C.orangeLight,
     fontSize: 29,
     fontWeight: "900",
   },
@@ -995,73 +1156,29 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  identityDetails: {
-    flex: 1,
-    paddingBottom: 5,
-  },
-  nameRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
+  identityDetails: { flex: 1, paddingBottom: 5 },
   name: {
     color: C.white,
     fontSize: 18,
     fontWeight: "900",
-    flexShrink: 1,
   },
-  username: {
-    color: C.gold,
-    fontSize: 11,
-    marginTop: 3,
-  },
-  email: {
-    color: C.muted,
-    fontSize: 10,
-    marginTop: 4,
-  },
+  username: { color: C.orangeLight, fontSize: 11, marginTop: 3 },
+  email: { color: C.muted, fontSize: 10, marginTop: 4 },
+  usernameMissing: { color: C.muted, fontSize: 11, marginTop: 3 },
+
   bioRow: {
     paddingHorizontal: 16,
     paddingTop: 15,
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    gap: 8,
   },
-  bio: {
-    color: "#D4D5D8",
-    fontSize: 11,
-    flex: 1,
-  },
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 20,
-  },
-  statusDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 3,
-  },
-  statusText: {
-    fontSize: 8,
-    fontWeight: "900",
-    letterSpacing: 0.5,
-  },
-  usernameMissing: {
-    color: C.muted,
-    fontSize: 11,
-    marginTop: 3,
-  },
+  bio: { color: "#D4D5D8", fontSize: 11 },
+
   profileSocialLinks: {
     flexDirection: "row",
     flexWrap: "wrap",
     alignItems: "center",
     gap: 10,
     marginTop: 15,
+    marginHorizontal: 15,
     marginBottom: 4,
   },
   profileSocialLink: {
@@ -1079,7 +1196,8 @@ const styles = StyleSheet.create({
     color: C.white,
     fontSize: 11,
     fontWeight: "600",
-  },  editButton: {
+  },
+  editButton: {
     height: 42,
     marginHorizontal: 15,
     marginTop: 15,
@@ -1096,6 +1214,95 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "900",
   },
+
+  minutesCard: {
+    marginHorizontal: 16,
+    marginBottom: 17,
+    padding: 15,
+    backgroundColor: C.panel,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 14,
+  },
+  minutesHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  minutesIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: "rgba(255,150,38,0.12)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  minutesHeading: { flex: 1 },
+  minutesTitle: {
+    color: C.white,
+    fontSize: 11,
+    fontWeight: "900",
+    letterSpacing: 1.2,
+  },
+  minutesSubtitle: { color: C.muted, fontSize: 9, marginTop: 4 },
+  minutesTotalRow: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    gap: 9,
+    marginTop: 17,
+  },
+  minutesTotal: {
+    color: C.white,
+    fontSize: 29,
+    fontWeight: "900",
+  },
+  minutesAvailable: {
+    color: C.green,
+    fontSize: 9,
+    fontWeight: "900",
+    letterSpacing: 1,
+  },
+  minutesBreakdown: {
+    flexDirection: "row",
+    gap: 12,
+    marginTop: 14,
+  },
+  minuteType: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+    padding: 10,
+    borderRadius: 9,
+    backgroundColor: C.panel2,
+  },
+  freeDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: C.green,
+  },
+  paidDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: C.orangeLight,
+  },
+  minuteTypeText: { flex: 1 },
+  minuteTypeLabel: { color: C.muted, fontSize: 9 },
+  minuteTypeValue: {
+    color: C.white,
+    fontSize: 12,
+    fontWeight: "800",
+    marginTop: 4,
+  },
+  minutesFootnote: {
+    color: C.muted,
+    fontSize: 9,
+    lineHeight: 14,
+    marginTop: 12,
+  },
+
   statsRow: {
     flexDirection: "row",
     marginHorizontal: 16,
@@ -1112,33 +1319,24 @@ const styles = StyleSheet.create({
     padding: 11,
     justifyContent: "center",
   },
-  statIcon: {
-    marginBottom: 8,
-  },
+  statIcon: { marginBottom: 8 },
   statValue: {
     color: C.white,
     fontSize: 19,
     fontWeight: "900",
   },
-  statValueSmall: {
-    color: C.white,
-    fontSize: 12,
-    fontWeight: "800",
-  },
-  statLabel: {
-    color: C.muted,
-    fontSize: 9,
-    marginTop: 4,
-  },
+  statLabel: { color: C.muted, fontSize: 9, marginTop: 4 },
+
   actionRow: {
     flexDirection: "row",
     marginHorizontal: 16,
     gap: 10,
-    marginBottom: 24,
+    marginBottom: 12,
   },
   primaryAction: {
     flex: 1,
-    height: 47,
+    minHeight: 49,
+    paddingHorizontal: 12,
     backgroundColor: C.orange,
     borderRadius: 12,
     flexDirection: "row",
@@ -1151,27 +1349,38 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "900",
   },
-  secondaryAction: {
-    flex: 1,
-    height: 47,
-    backgroundColor: C.panel2,
-    borderWidth: 1,
-    borderColor: C.border,
-    borderRadius: 12,
+
+  activeSessionInfo: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
+    gap: 10,
+    marginHorizontal: 16,
+    marginBottom: 22,
+    padding: 12,
+    backgroundColor: "rgba(53,201,138,0.08)",
+    borderWidth: 1,
+    borderColor: "rgba(53,201,138,0.25)",
+    borderRadius: 10,
   },
-  secondaryActionText: {
+  activeSessionDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: C.green,
+  },
+  activeSessionTextWrap: { flex: 1 },
+  activeSessionTitle: {
     color: C.white,
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: "800",
   },
-  section: {
-    marginHorizontal: 16,
-    marginBottom: 23,
+  activeSessionSubtitle: {
+    color: C.muted,
+    fontSize: 10,
+    marginTop: 4,
   },
+
+  section: { marginHorizontal: 16, marginBottom: 23 },
   sectionTitle: {
     color: C.muted,
     fontSize: 10,
@@ -1201,9 +1410,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  menuText: {
-    flex: 1,
-  },
+  menuText: { flex: 1 },
   menuTitle: {
     color: C.white,
     fontSize: 12,
@@ -1219,6 +1426,7 @@ const styles = StyleSheet.create({
     backgroundColor: C.border,
     marginLeft: 50,
   },
+
   signOutButton: {
     minHeight: 49,
     marginHorizontal: 16,
@@ -1244,18 +1452,7 @@ const styles = StyleSheet.create({
     letterSpacing: 2,
     textAlign: "center",
     marginTop: 24,
-    marginBottom: 28,
+    marginBottom: 20,
   },
-  pressed: {
-    opacity: 0.7,
-  },
+  pressed: { opacity: 0.7 },
 });
-
-
-
-
-
-
-
-
-

@@ -1,3 +1,4 @@
+﻿
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -28,15 +29,11 @@ import {
   useTracks,
 } from "@livekit/react-native";
 import { Track, RoomEvent } from "livekit-client";
-import { useRouter } from "expo-router";
+import { useRouter, useLocalSearchParams } from "expo-router";
 import { supabase } from "@/lib/supabase";
 import { getLiveSession, clearLiveSession } from "@/lib/liveSession";
 
 const { width: screenW } = Dimensions.get("window");
-
-/* ------------------------------------------------------------------ */
-/*  Design tokens                                                      */
-/* ------------------------------------------------------------------ */
 
 const C = {
   black: "#08090B",
@@ -60,10 +57,41 @@ type ChatMessage = {
   timestamp: number;
 };
 
+/**
+ * React Native/Hermes-safe UTF-8 helpers.
+ * Avoid relying on global TextEncoder/TextDecoder implementations.
+ */
+const encodeUtf8 = (value: string): Uint8Array => {
+  const encoded = encodeURIComponent(value);
+  const bytes: number[] = [];
+
+  for (let index = 0; index < encoded.length; index += 1) {
+    if (encoded[index] === "%") {
+      bytes.push(parseInt(encoded.slice(index + 1, index + 3), 16));
+      index += 2;
+    } else {
+      bytes.push(encoded.charCodeAt(index));
+    }
+  }
+
+  return Uint8Array.from(bytes);
+};
+
+const decodeUtf8 = (bytes: Uint8Array): string => {
+  let encoded = "";
+
+  for (let index = 0; index < bytes.length; index += 1) {
+    encoded += `%${bytes[index].toString(16).padStart(2, "0")}`;
+  }
+
+  return decodeURIComponent(encoded);
+};
+
 const formatDuration = (seconds: number) => {
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  const secs = seconds % 60;
+  const safeSeconds = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(safeSeconds / 3600);
+  const minutes = Math.floor((safeSeconds % 3600) / 60);
+  const secs = safeSeconds % 60;
 
   return [hours, minutes, secs]
     .map((value) => String(value).padStart(2, "0"))
@@ -71,10 +99,6 @@ const formatDuration = (seconds: number) => {
 };
 
 const initialOf = (name: string) => (name || "?").charAt(0).toUpperCase();
-
-/* ------------------------------------------------------------------ */
-/*  Presentational helper (no app logic)                               */
-/* ------------------------------------------------------------------ */
 
 function PulseDot({ color, size = 8 }: { color: string; size?: number }) {
   const scale = useRef(new Animated.Value(1)).current;
@@ -109,6 +133,7 @@ function PulseDot({ color, size = 8 }: { color: string; size?: number }) {
         ]),
       ])
     );
+
     loop.start();
     return () => loop.stop();
   }, [scale, fade]);
@@ -152,11 +177,13 @@ function PulseDot({ color, size = 8 }: { color: string; size?: number }) {
 function CreatorRoom({
   title,
   category,
+  usageId,
   onEnd,
   ending,
 }: {
   title: string;
   category: string;
+  usageId: string;
   onEnd: () => void;
   ending: boolean;
 }) {
@@ -168,6 +195,7 @@ function CreatorRoom({
   });
 
   const [seconds, setSeconds] = useState(0);
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
   const [micEnabled, setMicEnabled] = useState(true);
   const [cameraEnabled, setCameraEnabled] = useState(true);
   const [cameraFacing, setCameraFacing] = useState<"front" | "environment">("front");
@@ -176,13 +204,15 @@ function CreatorRoom({
   const [sending, setSending] = useState(false);
   const [showViewers, setShowViewers] = useState(false);
   const [showMore, setShowMore] = useState(false);
-  const [keyboardOpen, setKeyboardOpen] = useState(false); // layout only
-  const [kbLift, setKbLift] = useState(0); // layout only: how far to raise the reply bar above the keyboard
-  const composerRef = useRef<View>(null);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [kbLift, setKbLift] = useState(0);
 
+  const composerRef = useRef<View>(null);
   const listRef = useRef<FlatList<ChatMessage>>(null);
 
-  // Use the original LiveKit track reference returned by useTracks.
+  const billingStoppedRef = useRef(false);
+  const automaticEndTriggeredRef = useRef(false);
+
   const localCamera = tracks.find(
     (track) =>
       track.participant.isLocal &&
@@ -190,8 +220,9 @@ function CreatorRoom({
       !!track.publication?.track
   );
 
-const viewerCount = Math.max(0, participants.length - 1);
+  const viewerCount = Math.max(0, participants.length - 1);
 
+  // Display timer only. Actual billing time is calculated by the server.
   useEffect(() => {
     const timer = setInterval(() => {
       setSeconds((value) => value + 1);
@@ -200,28 +231,214 @@ const viewerCount = Math.max(0, participants.length - 1);
     return () => clearInterval(timer);
   }, []);
 
+  /* ---------------------------------------------------------------- */
+  /* Server-authoritative minute billing                               */
+  /* ---------------------------------------------------------------- */
+
+  useEffect(() => {
+    if (!usageId) {
+      console.error("[EntStream Billing] Missing broadcaster usage ID.");
+
+      Alert.alert(
+        "Billing session unavailable",
+        "Your broadcast billing session could not be verified. The broadcast will be ended.",
+        [{ text: "OK", onPress: onEnd }]
+      );
+
+      return;
+    }
+
+    let mounted = true;
+    let connected = false;
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let requestInProgress = false;
+
+    const stopHeartbeat = () => {
+      connected = false;
+
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    };
+
+    const sendHeartbeat = async () => {
+      if (
+        !mounted ||
+        !connected ||
+        requestInProgress ||
+        billingStoppedRef.current ||
+        automaticEndTriggeredRef.current
+      ) {
+        return;
+      }
+
+      requestInProgress = true;
+
+      try {
+        const { data, error } = await supabase.functions.invoke(
+          "livekit-minute-heartbeat",
+          {
+            body: { usageId },
+          }
+        );
+
+        if (error) {
+          let message = error.message;
+
+          try {
+            const details = await error.context?.json?.();
+
+            if (details?.error) {
+              message = details.error;
+            }
+          } catch {
+            // Keep the original function error.
+          }
+
+          throw new Error(message);
+        }
+
+        if (data?.error) {
+          throw new Error(data.error);
+        }
+
+        if (!mounted) return;
+
+        const availableSeconds = Number(
+          data?.remainingSeconds ??
+            data?.remaining_seconds ??
+            -1
+        );
+
+        const status = String(data?.status || "").toLowerCase();
+
+        if (
+          Number.isFinite(availableSeconds) &&
+          availableSeconds >= 0
+        ) {
+          setRemainingSeconds(availableSeconds);
+        }
+
+        const exhausted =
+          data?.exhausted === true ||
+          data?.shouldDisconnect === true ||
+          data?.should_disconnect === true ||
+          status === "ended" ||
+          (Number.isFinite(availableSeconds) && availableSeconds === 0);
+
+        console.log("[EntStream Billing] Heartbeat:", {
+          usageId,
+          status,
+          remainingSeconds: availableSeconds,
+          exhausted,
+        });
+
+        if (exhausted && !automaticEndTriggeredRef.current) {
+          automaticEndTriggeredRef.current = true;
+          billingStoppedRef.current = true;
+
+          stopHeartbeat();
+
+          Alert.alert(
+            "Broadcast minutes used up",
+            "Your available minutes have been exhausted. Your broadcast is being ended.",
+            [
+              {
+                text: "OK",
+                onPress: () => {
+                  if (mounted) {
+                    onEnd();
+                  }
+                },
+              },
+            ],
+            { cancelable: false }
+          );
+        }
+      } catch (error: any) {
+        console.warn(
+          "[EntStream Billing] Heartbeat failed:",
+          error?.message || error
+        );
+      } finally {
+        requestInProgress = false;
+      }
+    };
+
+    const startHeartbeat = () => {
+      if (
+        !mounted ||
+        connected ||
+        billingStoppedRef.current ||
+        automaticEndTriggeredRef.current
+      ) {
+        return;
+      }
+
+      connected = true;
+
+      // Settle immediately after LiveKit confirms the connection.
+      void sendHeartbeat();
+
+      // Continue settling every 15 seconds.
+      heartbeatTimer = setInterval(() => {
+        void sendHeartbeat();
+      }, 15000);
+    };
+
+    const handleDisconnected = () => {
+      stopHeartbeat();
+    };
+
+    room.on(RoomEvent.Connected, startHeartbeat);
+    room.on(RoomEvent.Disconnected, handleDisconnected);
+
+    if (room.state === "connected") {
+      startHeartbeat();
+    }
+
+    return () => {
+      mounted = false;
+
+      stopHeartbeat();
+
+      room.off(RoomEvent.Connected, startHeartbeat);
+      room.off(RoomEvent.Disconnected, handleDisconnected);
+    };
+  }, [room, usageId, onEnd]);
+
+  /* ---------------------------------------------------------------- */
+  /* Keyboard layout                                                   */
+  /* ---------------------------------------------------------------- */
+
   useEffect(() => {
     const show = Keyboard.addListener("keyboardDidShow", (e) => {
       setKeyboardOpen(true);
       const keyboardTop = e.endCoordinates.screenY;
+
       setTimeout(() => {
         composerRef.current?.measureInWindow((_x, y, _w, h) => {
           const overlap = y + h - keyboardTop;
-          // raise by whatever the keyboard covers, plus a small gap.
-          // If the window already resized itself, overlap is negative and this settles at 0.
           setKbLift((previous) => Math.max(0, previous + overlap + 12));
         });
       }, 60);
     });
+
     const hide = Keyboard.addListener("keyboardDidHide", () => {
       setKeyboardOpen(false);
       setKbLift(0);
     });
+
     return () => {
       show.remove();
       hide.remove();
     };
   }, []);
+
+  /* ---------------------------------------------------------------- */
+  /* LiveKit chat                                                      */
+  /* ---------------------------------------------------------------- */
 
   useEffect(() => {
     const handleData = (
@@ -229,7 +446,7 @@ const viewerCount = Math.max(0, participants.length - 1);
       participant?: { identity?: string; name?: string }
     ) => {
       try {
-        const parsed = JSON.parse(new TextDecoder().decode(payload));
+        const parsed = JSON.parse(decodeUtf8(payload));
 
         if (parsed?.type !== "chat" || !parsed?.text) return;
 
@@ -245,8 +462,8 @@ const viewerCount = Math.max(0, participants.length - 1);
         };
 
         setMessages((previous) => [...previous.slice(-49), incoming]);
-      } catch {
-        // Ignore non-chat LiveKit data messages.
+      } catch (error) {
+        console.warn("[EntStream Chat] Could not decode incoming message:", error);
       }
     };
 
@@ -322,7 +539,7 @@ const viewerCount = Math.max(0, participants.length - 1);
     setSending(true);
 
     try {
-      const payload = new TextEncoder().encode(
+      const payload = encodeUtf8(
         JSON.stringify({
           type: "chat",
           text: clean,
@@ -348,7 +565,8 @@ const viewerCount = Math.max(0, participants.length - 1);
       ]);
 
       setMessage("");
-    } catch {
+    } catch (error: any) {
+      console.warn("[EntStream Chat] Message send failed:", error?.message || error);
       Alert.alert("Message not sent", "Please try again.");
     } finally {
       setSending(false);
@@ -366,6 +584,8 @@ const viewerCount = Math.max(0, participants.length - 1);
   };
 
   const confirmEnd = () => {
+    if (ending) return;
+
     Alert.alert(
       "End your broadcast?",
       "Your viewers will no longer be able to watch this live session.",
@@ -384,7 +604,6 @@ const viewerCount = Math.max(0, participants.length - 1);
     <View style={styles.screen}>
       <StatusBar hidden />
 
-      {/* Full-screen camera preview */}
       <View style={StyleSheet.absoluteFill}>
         {localCamera ? (
           <VideoTrack
@@ -397,11 +616,7 @@ const viewerCount = Math.max(0, participants.length - 1);
         ) : (
           <View style={styles.cameraFallback}>
             <View style={styles.cameraFallbackIcon}>
-              <Feather
-                name="video-off"
-                size={34}
-                color={C.orange}
-              />
+              <Feather name="video-off" size={34} color={C.orange} />
             </View>
             <Text style={styles.cameraFallbackTitle}>
               Camera preview unavailable
@@ -413,8 +628,6 @@ const viewerCount = Math.max(0, participants.length - 1);
         )}
       </View>
 
-      {/* Temporary camera diagnostic */}
-      {/* Top and bottom readability gradients */}
       <LinearGradient
         pointerEvents="none"
         colors={[
@@ -437,7 +650,6 @@ const viewerCount = Math.max(0, participants.length - 1);
         style={styles.bottomGradient}
       />
 
-      {/* Top broadcast information */}
       <View
         style={[
           styles.topBar,
@@ -481,7 +693,6 @@ const viewerCount = Math.max(0, participants.length - 1);
         </View>
       </View>
 
-      {/* Stream title */}
       {!keyboardOpen && (
         <View style={[styles.titleArea, { top: Math.max(insets.top, 12) + 62 }]}>
           <Text style={styles.streamTitle} numberOfLines={1}>
@@ -493,67 +704,65 @@ const viewerCount = Math.max(0, participants.length - 1);
         </View>
       )}
 
-      {/* Right-side camera controls */}
       {!keyboardOpen && (
-      <View
-        style={[
-          styles.rightRail,
-          { bottom: Math.max(insets.bottom, 12) + 8 + 50 + 14 },
-        ]}
-      >
-        <Pressable style={styles.railItem} onPress={flipCamera}>
-          <View style={styles.railButton}>
-            <Feather name="refresh-cw" size={22} color={C.white} />
-          </View>
-          <Text style={styles.railLabel}>Flip</Text>
-        </Pressable>
+        <View
+          style={[
+            styles.rightRail,
+            { bottom: Math.max(insets.bottom, 12) + 8 + 50 + 14 },
+          ]}
+        >
+          <Pressable style={styles.railItem} onPress={flipCamera}>
+            <View style={styles.railButton}>
+              <Feather name="refresh-cw" size={22} color={C.white} />
+            </View>
+            <Text style={styles.railLabel}>Flip</Text>
+          </Pressable>
 
-        <Pressable style={styles.railItem} onPress={toggleMic}>
-          <View
-            style={[
-              styles.railButton,
-              !micEnabled && styles.railButtonOff,
-            ]}
-          >
-            <Feather
-              name={micEnabled ? "mic" : "mic-off"}
-              size={22}
-              color={micEnabled ? C.white : C.orange}
-            />
-          </View>
-          <Text style={[styles.railLabel, !micEnabled && styles.railLabelOff]}>
-            {micEnabled ? "Mic" : "Muted"}
-          </Text>
-        </Pressable>
+          <Pressable style={styles.railItem} onPress={toggleMic}>
+            <View
+              style={[
+                styles.railButton,
+                !micEnabled && styles.railButtonOff,
+              ]}
+            >
+              <Feather
+                name={micEnabled ? "mic" : "mic-off"}
+                size={22}
+                color={micEnabled ? C.white : C.orange}
+              />
+            </View>
+            <Text style={[styles.railLabel, !micEnabled && styles.railLabelOff]}>
+              {micEnabled ? "Mic" : "Muted"}
+            </Text>
+          </Pressable>
 
-        <Pressable style={styles.railItem} onPress={toggleCamera}>
-          <View
-            style={[
-              styles.railButton,
-              !cameraEnabled && styles.railButtonOff,
-            ]}
-          >
-            <Feather
-              name={cameraEnabled ? "video" : "video-off"}
-              size={22}
-              color={cameraEnabled ? C.white : C.orange}
-            />
-          </View>
-          <Text style={[styles.railLabel, !cameraEnabled && styles.railLabelOff]}>
-            {cameraEnabled ? "Camera" : "Cam off"}
-          </Text>
-        </Pressable>
+          <Pressable style={styles.railItem} onPress={toggleCamera}>
+            <View
+              style={[
+                styles.railButton,
+                !cameraEnabled && styles.railButtonOff,
+              ]}
+            >
+              <Feather
+                name={cameraEnabled ? "video" : "video-off"}
+                size={22}
+                color={cameraEnabled ? C.white : C.orange}
+              />
+            </View>
+            <Text style={[styles.railLabel, !cameraEnabled && styles.railLabelOff]}>
+              {cameraEnabled ? "Camera" : "Cam off"}
+            </Text>
+          </Pressable>
 
-        <Pressable style={styles.railItem} onPress={() => setShowMore(true)}>
-          <View style={styles.railButton}>
-            <Feather name="more-horizontal" size={24} color={C.white} />
-          </View>
-          <Text style={styles.railLabel}>More</Text>
-        </Pressable>
-      </View>
+          <Pressable style={styles.railItem} onPress={() => setShowMore(true)}>
+            <View style={styles.railButton}>
+              <Feather name="more-horizontal" size={24} color={C.white} />
+            </View>
+            <Text style={styles.railLabel}>More</Text>
+          </Pressable>
+        </View>
       )}
 
-      {/* Bottom chat and creator information */}
       <KeyboardAvoidingView
         style={[styles.bottomLayer, { bottom: kbLift }]}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -566,13 +775,26 @@ const viewerCount = Math.max(0, participants.length - 1);
           ]}
         >
           {!keyboardOpen && (
-            <View style={styles.rewardPill}>
-              <View style={styles.rewardIcon}>
-                <Feather name="award" size={14} color={C.black} />
+            <View style={styles.billingStatusRow}>
+              <View style={styles.billingPill}>
+                <View style={styles.billingIcon}>
+                  <Feather name="clock" size={13} color={C.black} />
+                </View>
+
+                <Text style={styles.billingText} numberOfLines={1}>
+                  Broadcast minutes
+                </Text>
               </View>
-              <Text style={styles.rewardText} numberOfLines={1}>
-                KSh 300 reward at 50 unique viewers
-              </Text>
+
+              <View style={styles.remainingMinutesPill}>
+                <Feather name="battery" size={13} color={C.gold} />
+
+                <Text style={styles.remainingMinutesText}>
+                  {remainingSeconds === null
+                    ? "Checking..."
+                    : `${Math.ceil(remainingSeconds / 60)} min left`}
+                </Text>
+              </View>
             </View>
           )}
 
@@ -641,7 +863,6 @@ const viewerCount = Math.max(0, participants.length - 1);
         </View>
       </KeyboardAvoidingView>
 
-      {/* Connected viewer list */}
       <Modal
         visible={showViewers}
         transparent
@@ -652,7 +873,10 @@ const viewerCount = Math.max(0, participants.length - 1);
           <View
             style={[
               styles.sheet,
-              { paddingBottom: Math.max(insets.bottom, Platform.OS === "android" ? 36 : 0) + 20 },
+              {
+                paddingBottom:
+                  Math.max(insets.bottom, Platform.OS === "android" ? 36 : 0) + 20,
+              },
             ]}
           >
             <View style={styles.sheetHandle} />
@@ -700,7 +924,6 @@ const viewerCount = Math.max(0, participants.length - 1);
         </View>
       </Modal>
 
-      {/* More actions */}
       <Modal
         visible={showMore}
         transparent
@@ -714,7 +937,10 @@ const viewerCount = Math.max(0, participants.length - 1);
           <Pressable
             style={[
               styles.sheet,
-              { paddingBottom: Math.max(insets.bottom, Platform.OS === "android" ? 36 : 0) + 20 },
+              {
+                paddingBottom:
+                  Math.max(insets.bottom, Platform.OS === "android" ? 36 : 0) + 20,
+              },
             ]}
             onPress={() => {}}
           >
@@ -772,18 +998,33 @@ const viewerCount = Math.max(0, participants.length - 1);
 }
 
 /* ------------------------------------------------------------------ */
-/*  Screen (session + end flow - unchanged)                            */
+/*  Screen                                                             */
 /* ------------------------------------------------------------------ */
 
 export default function BroadcastScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{
+    title?: string;
+    category?: string;
+  }>();
+
   const [session, setSession] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [ending, setEnding] = useState(false);
   const [connectionError, setConnectionError] = useState("");
 
-  const [title, setTitle] = useState("Live on EntStream");
-  const [category, setCategory] = useState("Live");
+  // Synchronous guard prevents duplicate end requests before React rerenders.
+  const endingRef = useRef(false);
+
+  const title =
+    typeof params.title === "string" && params.title.trim()
+      ? params.title
+      : "Live on EntStream";
+
+  const category =
+    typeof params.category === "string" && params.category.trim()
+      ? params.category
+      : "Live";
 
   useEffect(() => {
     console.log("[EntStream Broadcast] SCREEN MOUNTED");
@@ -803,6 +1044,8 @@ export default function BroadcastScreen() {
   }, [session?.sessionId]);
 
   useEffect(() => {
+    let mounted = true;
+
     const load = async () => {
       try {
         const current = await getLiveSession();
@@ -811,37 +1054,44 @@ export default function BroadcastScreen() {
           !current?.token ||
           !current?.serverUrl ||
           !current?.sessionId ||
+          !current?.usageId ||
           current?.role !== "creator"
         ) {
-          setConnectionError(
-            "Your broadcast session could not be found. Return to Go Live and resume your session."
-          );
+          if (mounted) {
+            setConnectionError(
+              "Your broadcast session or minute billing session could not be found. Return to Go Live and resume your session."
+            );
+          }
           return;
         }
 
-        setSession(current);
+        if (mounted) {
+          setSession(current);
+        }
       } catch (error: any) {
-        setConnectionError(
-          error?.message || "Could not load your broadcast session."
-        );
+        if (mounted) {
+          setConnectionError(
+            error?.message || "Could not load your broadcast session."
+          );
+        }
       } finally {
-        setLoading(false);
+        if (mounted) {
+          setLoading(false);
+        }
       }
     };
 
-    load();
-  }, []);
+    void load();
 
-  useEffect(() => {
-    // The title and category are passed from the Go Live screen.
-    // Expo Router params are intentionally read without changing the session.
-    const params = require("expo-router").useLocalSearchParams;
-    void params;
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   const endBroadcast = useCallback(async () => {
-    if (!session?.sessionId || ending) return;
+    if (!session?.sessionId || endingRef.current) return;
 
+    endingRef.current = true;
     setEnding(true);
 
     try {
@@ -873,13 +1123,15 @@ export default function BroadcastScreen() {
         params: { sessionId: session.sessionId },
       });
     } catch (error: any) {
+      endingRef.current = false;
+      setEnding(false);
+
       Alert.alert(
         "Unable to end broadcast",
         error?.message || "Please try ending your broadcast again."
       );
-      setEnding(false);
     }
-  }, [session, ending, router]);
+  }, [session, router]);
 
   if (loading) {
     return (
@@ -917,6 +1169,8 @@ export default function BroadcastScreen() {
         audio={true}
         video={true}
         onError={(error) => {
+          console.error("[EntStream Broadcast] LiveKit error:", error);
+
           setConnectionError(
             error?.message || "The broadcast connection was interrupted."
           );
@@ -925,6 +1179,7 @@ export default function BroadcastScreen() {
         <CreatorRoom
           title={title}
           category={category}
+          usageId={session.usageId}
           onEnd={endBroadcast}
           ending={ending}
         />
@@ -943,7 +1198,6 @@ const styles = StyleSheet.create({
     backgroundColor: C.black,
   },
 
-  /* loading + error */
   loadingScreen: {
     flex: 1,
     backgroundColor: C.black,
@@ -992,9 +1246,6 @@ const styles = StyleSheet.create({
     fontWeight: "800",
   },
 
-  /* temporary camera diagnostic */
-
-/* camera layer */
   cameraFallback: {
     flex: 1,
     backgroundColor: "#0C0E12",
@@ -1039,7 +1290,6 @@ const styles = StyleSheet.create({
     height: 400,
   },
 
-  /* top bar */
   topBar: {
     position: "absolute",
     left: 14,
@@ -1125,7 +1375,6 @@ const styles = StyleSheet.create({
     fontWeight: "900",
   },
 
-  /* title */
   titleArea: {
     position: "absolute",
     left: 16,
@@ -1153,7 +1402,6 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
 
-  /* right rail */
   rightRail: {
     position: "absolute",
     right: 10,
@@ -1192,7 +1440,6 @@ const styles = StyleSheet.create({
     color: C.orange,
   },
 
-  /* bottom */
   bottomLayer: {
     position: "absolute",
     left: 0,
@@ -1202,7 +1449,15 @@ const styles = StyleSheet.create({
   bottomContent: {
     paddingHorizontal: 14,
   },
-  rewardPill: {
+
+  billingStatusRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 8,
+    marginBottom: 14,
+  },
+  billingPill: {
     alignSelf: "flex-start",
     flexDirection: "row",
     alignItems: "center",
@@ -1215,9 +1470,8 @@ const styles = StyleSheet.create({
     backgroundColor: C.glassStrong,
     borderWidth: 1,
     borderColor: "rgba(255,180,84,0.40)",
-    marginBottom: 14,
   },
-  rewardIcon: {
+  billingIcon: {
     width: 22,
     height: 22,
     borderRadius: 11,
@@ -1225,12 +1479,29 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  rewardText: {
+  billingText: {
     flexShrink: 1,
     color: C.gold,
     fontSize: 11.5,
     fontWeight: "700",
   },
+  remainingMinutesPill: {
+    height: 34,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingHorizontal: 12,
+    borderRadius: 17,
+    backgroundColor: C.glassStrong,
+    borderWidth: 1,
+    borderColor: "rgba(255,180,84,0.45)",
+  },
+  remainingMinutesText: {
+    color: C.gold,
+    fontSize: 11.5,
+    fontWeight: "800",
+  },
+
   chatArea: {
     paddingRight: 64,
   },
@@ -1333,7 +1604,6 @@ const styles = StyleSheet.create({
     opacity: 0.45,
   },
 
-  /* sheets */
   modalBackdrop: {
     flex: 1,
     justifyContent: "flex-end",
@@ -1454,7 +1724,3 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
 });
-
-
-
-

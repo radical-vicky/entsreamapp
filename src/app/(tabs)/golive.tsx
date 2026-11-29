@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { useFocusEffect } from 'expo-router';
+
+import { useCallback, useRef, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import {
   View,
@@ -17,7 +18,6 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import { COLORS, SPACING } from '../../theme';
 import { useAlert } from '../../lib/alert';
@@ -26,110 +26,284 @@ import { setLiveSession } from '../../lib/liveSession';
 
 const SUGGESTED = ['Chatting', 'Music', 'Gaming', 'Q&A', 'Dance'];
 
-type VerificationStatus = 'pending' | 'approved' | 'rejected' | null;
+type FunctionErrorInfo = {
+  message: string;
+  code?: string;
+  status?: number;
+};
+
+type ActiveSession = {
+  id: string;
+  title: string;
+  room_name: string;
+};
+
+async function readFunctionError(error: any): Promise<FunctionErrorInfo> {
+  let message = error?.message || '';
+  let code: string | undefined;
+  let status: number | undefined;
+
+  try {
+    const response = error?.context;
+    status = response?.status;
+
+    if (response) {
+      const responseCopy =
+        typeof response.clone === 'function'
+          ? response.clone()
+          : response;
+
+      if (typeof responseCopy.json === 'function') {
+        const body = await responseCopy.json();
+
+        code = body?.code || body?.error_code;
+        message =
+          body?.error ||
+          body?.message ||
+          body?.details ||
+          message;
+      }
+    }
+  } catch {
+    // Retain the original function error if its response is not JSON.
+  }
+
+  return {
+    message: String(message || 'Unknown function error'),
+    code,
+    status,
+  };
+}
+
+function getFriendlyLiveError(
+  error: any,
+  fallback: string
+): string {
+  const message = String(error?.message || error || '').toLowerCase();
+  const code = String(error?.code || '').toLowerCase();
+  const status = Number(error?.status || 0);
+
+  if (
+    code.includes('insufficient') ||
+    message.includes('insufficient_minutes') ||
+    message.includes('not enough minutes') ||
+    message.includes('insufficient minute') ||
+    message.includes('minute balance is insufficient') ||
+    status === 402
+  ) {
+    return "You don't have enough minutes to start broadcasting. Add minutes to your EntStream wallet and try again.";
+  }
+
+  if (
+    message.includes('minute wallet does not exist') ||
+    message.includes('minute wallet not found') ||
+    message.includes('could not prepare your minute billing') ||
+    message.includes('prepare_live_minute_usage') ||
+    message.includes('minute billing session')
+  ) {
+    return "We couldn't prepare your broadcast right now. Your minutes haven't been charged. Please try again shortly.";
+  }
+
+  if (
+    message.includes('not authenticated') ||
+    message.includes('unauthorized') ||
+    message.includes('invalid jwt') ||
+    message.includes('session expired') ||
+    status === 401
+  ) {
+    return 'Your sign-in session may have expired. Please sign in again and try starting your broadcast.';
+  }
+
+  if (
+    message.includes('failed to fetch') ||
+    message.includes('network request failed') ||
+    message.includes('network error') ||
+    message.includes('timeout') ||
+    message.includes('socket')
+  ) {
+    return 'Unable to connect to EntStream. Please check your internet connection and try again.';
+  }
+
+  if (
+    message.includes('thumbnail upload failed') ||
+    message.includes('could not read the selected thumbnail') ||
+    message.includes('selected thumbnail is empty')
+  ) {
+    return "We couldn't upload your live thumbnail. Please choose another image or try again.";
+  }
+
+  if (
+    message.includes('could not reconnect') ||
+    message.includes('existing broadcast could not be resumed')
+  ) {
+    return "We couldn't reconnect you to your existing broadcast. Please try again.";
+  }
+
+  if (
+    message.includes('edge function') ||
+    message.includes('non-2xx') ||
+    message.includes('postgres') ||
+    message.includes('postgrest') ||
+    message.includes('rpc') ||
+    message.includes('database') ||
+    message.includes('internal server error') ||
+    message.includes('minute usage preparation failed')
+  ) {
+    return fallback;
+  }
+
+  const safeMessages = [
+    'please sign in again before starting your live.',
+    'please sign in before starting a live stream.',
+    'could not read the selected thumbnail.',
+    'the selected thumbnail is empty.',
+    'thumbnail upload failed:',
+    'your stream title must contain at least 3 characters.',
+    'type a category or pick a suggestion.',
+  ];
+
+  const originalMessage = String(error?.message || '');
+
+  if (
+    safeMessages.some((item) =>
+      originalMessage.toLowerCase().startsWith(item)
+    )
+  ) {
+    if (
+      originalMessage
+        .toLowerCase()
+        .startsWith('thumbnail upload failed:')
+    ) {
+      return 'We could not upload your thumbnail. Please try another image.';
+    }
+
+    return originalMessage;
+  }
+
+  return fallback;
+}
 
 export default function GoLiveScreen() {
   const router = useRouter();
   const { showAlert } = useAlert();
 
+  // Prevent multiple simultaneous start/resume requests.
+  const actionInProgressRef = useRef(false);
+
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('');
   const [thumbnailAsset, setThumbnailAsset] =
     useState<ImagePicker.ImagePickerAsset | null>(null);
+
   const [allowRecording, setAllowRecording] = useState(true);
   const [allowGifts, setAllowGifts] = useState(true);
   const [allowChat, setAllowChat] = useState(true);
 
   const [checkingEligibility, setCheckingEligibility] = useState(true);
   const [ageVerified, setAgeVerified] = useState(false);
-  const [verificationStatus, setVerificationStatus] =
-    useState<VerificationStatus>(null);
   const [eligibilityError, setEligibilityError] = useState('');
 
-  const [activeSession, setActiveSession] = useState<{
-    id: string;
-    title: string;
-    room_name: string;
-  } | null>(null);
+  const [activeSession, setActiveSession] =
+    useState<ActiveSession | null>(null);
 
-  const loadEligibility = useCallback(async () => {
-    setCheckingEligibility(true);
-    setEligibilityError('');
-
-    try {
-      const { data: authData, error: authError } =
-        await supabase.auth.getUser();
-
-      if (authError || !authData.user) {
-        throw new Error('Please sign in before starting a live stream.');
+  const loadEligibility = useCallback(
+    async (isCurrent: () => boolean = () => true) => {
+      if (isCurrent()) {
+        setCheckingEligibility(true);
+        setEligibilityError('');
       }
 
-      const userId = authData.user.id;
+      try {
+        const { data: authData, error: authError } =
+          await supabase.auth.getUser();
 
-      const { data: activeLiveSession, error: activeLiveError } =
-        await supabase
-          .from('live_sessions')
-          .select('id, title, room_name')
-          .eq('creator_id', userId)
-          .eq('status', 'live')
-          .maybeSingle();
+        if (authError || !authData.user) {
+          throw new Error(
+            'Please sign in before starting a live stream.'
+          );
+        }
 
-      if (activeLiveError) throw activeLiveError;
+        const userId = authData.user.id;
 
-      setActiveSession(activeLiveSession || null);
+        const { data: activeLiveSession, error: activeLiveError } =
+          await supabase
+            .from('live_sessions')
+            .select('id, title, room_name')
+            .eq('creator_id', userId)
+            .eq('status', 'live')
+            .maybeSingle();
 
-      if (activeLiveSession?.title) {
-        setTitle(activeLiveSession.title);
+        if (activeLiveError) {
+          throw activeLiveError;
+        }
+
+        const { data: profile, error: profileError } =
+          await supabase
+            .from('profiles')
+            .select('age_verified')
+            .eq('id', userId)
+            .maybeSingle();
+
+        if (profileError) {
+          throw profileError;
+        }
+
+        const currentAgeVerified =
+          profile?.age_verified === true;
+
+        if (isCurrent()) {
+          setActiveSession(
+            (activeLiveSession as ActiveSession | null) || null
+          );
+
+          if (activeLiveSession?.title) {
+            setTitle(activeLiveSession.title);
+          }
+
+          setAgeVerified(currentAgeVerified);
+          setEligibilityError('');
+        }
+
+        return {
+          ageVerified: currentAgeVerified,
+          error: '',
+        };
+      } catch (error: any) {
+        console.error(
+          'BROADCAST ELIGIBILITY CHECK FAILED:',
+          error
+        );
+
+        const message =
+          'We could not check your broadcasting eligibility. Please check your connection and try again.';
+
+        if (isCurrent()) {
+          setEligibilityError(message);
+          setAgeVerified(false);
+        }
+
+        return {
+          ageVerified: false,
+          error: message,
+        };
+      } finally {
+        if (isCurrent()) {
+          setCheckingEligibility(false);
+        }
       }
-
-      const { data: profile, error: profileError } = await supabase
-        .from('profiles')
-        .select('age_verified')
-        .eq('id', userId)
-        .maybeSingle();
-
-      if (profileError) throw profileError;
-
-      const { data: verification, error: verificationError } = await supabase
-        .from('creator_verifications')
-        .select('status')
-        .eq('user_id', userId)
-        .maybeSingle();
-
-      if (verificationError) throw verificationError;
-
-      setAgeVerified(profile?.age_verified === true);
-      const currentAgeVerified = profile?.age_verified === true;
-      const currentVerificationStatus =
-        (verification?.status as VerificationStatus) ?? null;
-
-      setAgeVerified(currentAgeVerified);
-      setVerificationStatus(currentVerificationStatus);
-
-      return {
-        ageVerified: currentAgeVerified,
-        verificationStatus: currentVerificationStatus,
-        error: '',
-      };
-    } catch (error: any) {
-      const message =
-        error?.message || 'Could not check your creator eligibility.';
-
-      setEligibilityError(message);
-
-      return {
-        ageVerified: false,
-        verificationStatus: null as VerificationStatus,
-        error: message,
-      };
-    } finally {
-      setCheckingEligibility(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   useFocusEffect(
     useCallback(() => {
-      loadEligibility();
+      let isFocused = true;
+
+      void loadEligibility(() => isFocused);
+
+      return () => {
+        isFocused = false;
+      };
     }, [loadEligibility])
   );
 
@@ -149,20 +323,36 @@ export default function GoLiveScreen() {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         allowsEditing: false,
-          quality: 0.85,
+        quality: 0.85,
       });
 
-      if (result.canceled || !result.assets?.length) return;
-
-      const selected = result.assets[0];
-
-      if (selected.fileSize && selected.fileSize > 5 * 1024 * 1024) {
-        Alert.alert('Image too large', 'Choose an image smaller than 5 MB.');
+      if (result.canceled || !result.assets?.length) {
         return;
       }
 
-      const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
-      if (selected.mimeType && !allowedTypes.includes(selected.mimeType)) {
+      const selected = result.assets[0];
+
+      if (
+        selected.fileSize &&
+        selected.fileSize > 5 * 1024 * 1024
+      ) {
+        Alert.alert(
+          'Image too large',
+          'Choose an image smaller than 5 MB.'
+        );
+        return;
+      }
+
+      const allowedTypes = [
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+      ];
+
+      if (
+        selected.mimeType &&
+        !allowedTypes.includes(selected.mimeType)
+      ) {
         Alert.alert(
           'Unsupported image',
           'Please choose a JPG, PNG, or WebP image.'
@@ -172,9 +362,11 @@ export default function GoLiveScreen() {
 
       setThumbnailAsset(selected);
     } catch (error: any) {
+      console.error('THUMBNAIL PICKER ERROR:', error);
+
       Alert.alert(
         'Unable to select image',
-        error?.message || 'Please try again.'
+        'We could not open your photos. Please try again.'
       );
     }
   };
@@ -182,9 +374,17 @@ export default function GoLiveScreen() {
   const removeThumbnail = () => {
     setThumbnailAsset(null);
   };
-  const handleResumeLive = async () => {
-    if (!activeSession) return;
 
+  const handleResumeLive = async () => {
+    if (
+      !activeSession ||
+      checkingEligibility ||
+      actionInProgressRef.current
+    ) {
+      return;
+    }
+
+    actionInProgressRef.current = true;
     setCheckingEligibility(true);
 
     try {
@@ -199,16 +399,19 @@ export default function GoLiveScreen() {
       );
 
       if (error) {
-        let message = error.message;
+        const details = await readFunctionError(error);
 
-        try {
-          const details = await error.context?.json?.();
-          if (details?.error) message = details.error;
-        } catch {
-          // Keep the original function error.
-        }
+        console.error('LIVEKIT RESUME FUNCTION ERROR:', {
+          message: error.message,
+          response: details,
+        });
 
-        throw new Error(message);
+        throw new Error(
+          getFriendlyLiveError(
+            details,
+            "We couldn't reconnect you to your broadcast. Please try again shortly."
+          )
+        );
       }
 
       if (
@@ -216,10 +419,16 @@ export default function GoLiveScreen() {
         !data?.serverUrl ||
         !data?.sessionId ||
         !data?.roomName ||
+        !data?.usageId ||
         data?.role !== 'creator'
       ) {
+        console.error(
+          'LIVEKIT RESUME RETURNED INCOMPLETE DATA:',
+          data
+        );
+
         throw new Error(
-          data?.error || 'The existing broadcast could not be resumed.'
+          "We couldn't reconnect you to your existing broadcast. Please try again."
         );
       }
 
@@ -229,6 +438,7 @@ export default function GoLiveScreen() {
         sessionId: data.sessionId,
         roomName: data.roomName,
         role: 'creator',
+        usageId: data.usageId,
       });
 
       router.push({
@@ -242,23 +452,36 @@ export default function GoLiveScreen() {
         },
       });
     } catch (error: any) {
+      console.error('RESUME BROADCAST FAILED:', error);
+
       showAlert({
         type: 'error',
         title: 'Unable to Resume Live',
-        message:
-          error?.message || 'Could not reconnect to your existing broadcast.',
+        message: getFriendlyLiveError(
+          error,
+          "We couldn't reconnect you to your existing broadcast. Please try again."
+        ),
       });
     } finally {
+      actionInProgressRef.current = false;
       setCheckingEligibility(false);
     }
   };
 
   const handleStartLive = async () => {
+    if (
+      checkingEligibility ||
+      actionInProgressRef.current
+    ) {
+      return;
+    }
+
     if (title.trim().length < 3) {
       showAlert({
         type: 'error',
         title: 'Invalid Title',
-        message: 'Your stream title must contain at least 3 characters.',
+        message:
+          'Your stream title must contain at least 3 characters.',
       });
       return;
     }
@@ -272,30 +495,27 @@ export default function GoLiveScreen() {
       return;
     }
 
-    const eligibility = await loadEligibility();
-
-    if (eligibility.error) {
-      showAlert({
-        type: 'error',
-        title: 'Eligibility Check Failed',
-        message: eligibility.error,
-      });
-      return;
-    }
-
-    if (!eligibility.ageVerified) {
-      router.push('/age-verification');
-      return;
-    }
-
-    if (eligibility.verificationStatus !== 'approved') {
-      router.push('/creator-verification');
-      return;
-    }
-
-    setCheckingEligibility(true);
+    actionInProgressRef.current = true;
 
     try {
+      const eligibility = await loadEligibility();
+
+      if (eligibility.error) {
+        showAlert({
+          type: 'error',
+          title: 'Eligibility Check Failed',
+          message: eligibility.error,
+        });
+        return;
+      }
+
+      if (!eligibility.ageVerified) {
+        router.push('/age-verification');
+        return;
+      }
+
+      setCheckingEligibility(true);
+
       let thumbnailUrl: string | null = null;
 
       if (thumbnailAsset) {
@@ -303,25 +523,38 @@ export default function GoLiveScreen() {
           await supabase.auth.getUser();
 
         if (authError || !authData.user) {
-          throw new Error('Please sign in again before starting your live.');
+          throw new Error(
+            'Please sign in again before starting your live.'
+          );
         }
 
         const imageResponse = await fetch(thumbnailAsset.uri);
 
         if (!imageResponse.ok) {
-          throw new Error('Could not read the selected thumbnail.');
+          throw new Error(
+            'Could not read the selected thumbnail.'
+          );
         }
 
-        // Determine the image format from the picker metadata or filename.
-        const fileName = (thumbnailAsset.fileName || thumbnailAsset.uri)
+        const fileName = (
+          thumbnailAsset.fileName || thumbnailAsset.uri
+        )
           .split('?')[0]
           .toLowerCase();
 
-        const extensionMatch = fileName.match(/\.(jpe?g|png|webp)$/);
+        const extensionMatch =
+          fileName.match(/\.(jpe?g|png|webp)$/);
 
-        let mimeType = thumbnailAsset.mimeType?.toLowerCase() || '';
+        let mimeType =
+          thumbnailAsset.mimeType?.toLowerCase() || '';
 
-        if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+        if (
+          ![
+            'image/jpeg',
+            'image/png',
+            'image/webp',
+          ].includes(mimeType)
+        ) {
           const extension = extensionMatch?.[1];
 
           mimeType =
@@ -339,79 +572,68 @@ export default function GoLiveScreen() {
               ? 'webp'
               : 'jpg';
 
-        // Use ArrayBuffer instead of Blob to avoid React Native's
-        // incorrect text/plain Blob MIME type.
-        const imageBuffer = await imageResponse.arrayBuffer();
+        const imageBuffer =
+          await imageResponse.arrayBuffer();
 
         if (!imageBuffer.byteLength) {
-          throw new Error('The selected thumbnail is empty.');
+          throw new Error(
+            'The selected thumbnail is empty.'
+          );
         }
 
         const thumbnailPath =
           `${authData.user.id}/${Date.now()}.${extension}`;
 
-        const { error: uploadError } = await supabase.storage
-          .from('stream-thumbnails')
-          .upload(thumbnailPath, imageBuffer, {
-            contentType: mimeType,
-            upsert: true,
-          });
+        const { error: uploadError } =
+          await supabase.storage
+            .from('stream-thumbnails')
+            .upload(thumbnailPath, imageBuffer, {
+              contentType: mimeType,
+              upsert: true,
+            });
 
         if (uploadError) {
-          console.error('Thumbnail upload failed:', uploadError);
-          throw new Error(`Thumbnail upload failed: ${uploadError.message}`);
+          console.error(
+            'THUMBNAIL UPLOAD FAILED:',
+            uploadError
+          );
+
+          throw new Error('Thumbnail upload failed.');
         }
 
-        const { data: publicImage } = supabase.storage
-          .from('stream-thumbnails')
-          .getPublicUrl(thumbnailPath);
+        const { data: publicImage } =
+          supabase.storage
+            .from('stream-thumbnails')
+            .getPublicUrl(thumbnailPath);
 
         thumbnailUrl = publicImage.publicUrl;
       }
 
-      const { data, error } = await supabase.functions.invoke(
-        'livekit-token',
-        {
-          body: {
-            action: 'start',
-            title: title.trim(),
-            thumbnailUrl,
-          },
-        }
-      );
+      const { data, error } =
+        await supabase.functions.invoke(
+          'livekit-token',
+          {
+            body: {
+              action: 'start',
+              title: title.trim(),
+              thumbnailUrl,
+            },
+          }
+        );
 
       if (error) {
-        let functionMessage = error.message || 'The live session could not be started.';
-
-        try {
-          const response = error.context;
-          if (response) {
-            const responseCopy =
-              typeof response.clone === 'function' ? response.clone() : response;
-
-            const responseBody = await responseCopy.json();
-
-            functionMessage =
-              responseBody.error ||
-              responseBody.message ||
-              JSON.stringify(responseBody);
-          }
-        } catch {
-          // Keep the original Supabase error if the response is not JSON.
-        }
+        const details = await readFunctionError(error);
 
         console.error('LIVEKIT START FUNCTION ERROR:', {
           message: error.message,
-          details: functionMessage,
-          context: error.context,
+          response: details,
         });
 
-        throw new Error(functionMessage);
-      }
-
-      if (error) {
         throw new Error(
-          data?.error || error.message || 'Could not initialize your live session.'
+          getFriendlyLiveError(
+            details,
+            "We couldn't start your broadcast right now. Your minutes haven't been charged. Please try again shortly."
+          )
         );
       }
 
@@ -420,10 +642,16 @@ export default function GoLiveScreen() {
         !data?.serverUrl ||
         !data?.sessionId ||
         !data?.roomName ||
+        !data?.usageId ||
         data?.role !== 'creator'
       ) {
+        console.error(
+          'LIVEKIT START RETURNED INCOMPLETE DATA:',
+          data
+        );
+
         throw new Error(
-          data?.error || 'The server returned incomplete live session details.'
+          "We couldn't prepare your broadcast. Please try again shortly."
         );
       }
 
@@ -433,6 +661,7 @@ export default function GoLiveScreen() {
         sessionId: data.sessionId,
         roomName: data.roomName,
         role: 'creator',
+        usageId: data.usageId,
       });
 
       router.push({
@@ -446,39 +675,55 @@ export default function GoLiveScreen() {
         },
       });
     } catch (error: any) {
+      console.error('START BROADCAST FAILED:', error);
+
       showAlert({
         type: 'error',
         title: 'Unable to Start Live',
-        message:
-          error?.message || 'Please check your connection and try again.',
+        message: getFriendlyLiveError(
+          error,
+          "We couldn't start your broadcast right now. Your minutes haven't been charged. Please try again shortly."
+        ),
       });
     } finally {
+      actionInProgressRef.current = false;
       setCheckingEligibility(false);
     }
   };
 
   const eligibilityMessage = () => {
-    if (checkingEligibility) return 'Checking your creator eligibility...';
-    if (eligibilityError) return eligibilityError;
-    if (!ageVerified) return 'Complete the age confirmation before broadcasting.';
-    if (verificationStatus === 'pending') return 'Your creator verification is waiting for review.';
-    if (verificationStatus === 'rejected') return 'Your creator verification was not approved.';
-    if (verificationStatus !== 'approved') return 'Creator verification is required before broadcasting.';
-    return 'Your account is eligible to start a live session.';
+    if (checkingEligibility) {
+      return 'Checking your account eligibility...';
+    }
+
+    if (eligibilityError) {
+      return eligibilityError;
+    }
+
+    if (!ageVerified) {
+      return 'Complete age confirmation before broadcasting.';
+    }
+
+    return 'Your account is eligible to broadcast. Your shared minute balance will be used while you are live.';
   };
 
-  const eligible = ageVerified && verificationStatus === 'approved';
+  const eligible = ageVerified;
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Go Live</Text>
+
         <TouchableOpacity
           onPress={() => router.back()}
           style={styles.closeBtn}
           accessibilityLabel="Close Go Live"
         >
-          <Feather name="x" size={18} color={COLORS.textSecondary} />
+          <Feather
+            name="x"
+            size={18}
+            color={COLORS.textSecondary}
+          />
         </TouchableOpacity>
       </View>
 
@@ -500,14 +745,21 @@ export default function GoLiveScreen() {
               />
             ) : (
               <View style={styles.previewIcon}>
-                <Feather name="image" size={28} color={COLORS.primary} />
+                <Feather
+                  name="image"
+                  size={28}
+                  color={COLORS.primary}
+                />
               </View>
             )}
 
             <View style={styles.thumbnailPreviewOverlay}>
               <Text style={styles.previewTitle}>
-                {thumbnailAsset ? 'Live thumbnail selected' : 'Choose a live thumbnail'}
+                {thumbnailAsset
+                  ? 'Live thumbnail selected'
+                  : 'Choose a live thumbnail'}
               </Text>
+
               <Text style={styles.previewSubtitle}>
                 {thumbnailAsset
                   ? 'Viewers see this image until your camera connects.'
@@ -525,8 +777,11 @@ export default function GoLiveScreen() {
                     size={15}
                     color="#FFFFFF"
                   />
+
                   <Text style={styles.thumbnailActionText}>
-                    {thumbnailAsset ? 'Change image' : 'Upload thumbnail'}
+                    {thumbnailAsset
+                      ? 'Change image'
+                      : 'Upload thumbnail'}
                   </Text>
                 </TouchableOpacity>
 
@@ -536,7 +791,11 @@ export default function GoLiveScreen() {
                     onPress={removeThumbnail}
                     activeOpacity={0.85}
                   >
-                    <Feather name="trash-2" size={15} color="#FFFFFF" />
+                    <Feather
+                      name="trash-2"
+                      size={15}
+                      color="#FFFFFF"
+                    />
                   </TouchableOpacity>
                 )}
               </View>
@@ -544,6 +803,7 @@ export default function GoLiveScreen() {
           </View>
 
           <Text style={styles.label}>STREAM TITLE</Text>
+
           <TextInput
             style={styles.input}
             placeholder="What's your stream about?"
@@ -552,9 +812,13 @@ export default function GoLiveScreen() {
             onChangeText={setTitle}
             maxLength={60}
           />
-          <Text style={styles.hint}>{title.length}/60 characters</Text>
+
+          <Text style={styles.hint}>
+            {title.length}/60 characters
+          </Text>
 
           <Text style={styles.label}>CATEGORY</Text>
+
           <TextInput
             style={styles.input}
             placeholder="Enter a category"
@@ -564,7 +828,10 @@ export default function GoLiveScreen() {
             maxLength={30}
           />
 
-          <Text style={styles.suggestLabel}>SUGGESTED CATEGORIES</Text>
+          <Text style={styles.suggestLabel}>
+            SUGGESTED CATEGORIES
+          </Text>
+
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -573,10 +840,18 @@ export default function GoLiveScreen() {
             {SUGGESTED.map((item) => (
               <TouchableOpacity
                 key={item}
-                style={[styles.chip, category === item && styles.chipActive]}
+                style={[
+                  styles.chip,
+                  category === item && styles.chipActive,
+                ]}
                 onPress={() => setCategory(item)}
               >
-                <Text style={[styles.chipText, category === item && styles.chipTextActive]}>
+                <Text
+                  style={[
+                    styles.chipText,
+                    category === item && styles.chipTextActive,
+                  ]}
+                >
                   {item}
                 </Text>
               </TouchableOpacity>
@@ -585,12 +860,22 @@ export default function GoLiveScreen() {
 
           <View style={styles.freeCard}>
             <View style={styles.freeIcon}>
-              <Feather name="check-circle" size={19} color={COLORS.primary} />
+              <Feather
+                name="clock"
+                size={19}
+                color={COLORS.primary}
+              />
             </View>
+
             <View style={{ flex: 1 }}>
-              <Text style={styles.freeTitle}>Going live is free</Text>
+              <Text style={styles.freeTitle}>
+                Broadcasting uses minutes
+              </Text>
+
               <Text style={styles.freeSubtitle}>
-                Viewers purchase viewing minutes from EntStream. You do not set an entry price.
+                Your broadcast consumes minutes from your shared
+                EntStream balance, just like watching another live
+                stream. Keep enough minutes available to stay live.
               </Text>
             </View>
           </View>
@@ -602,16 +887,30 @@ export default function GoLiveScreen() {
           <View style={styles.settingsCard}>
             <View style={styles.toggleRow}>
               <View style={styles.toggleIcon}>
-                <Feather name="hard-drive" size={16} color={COLORS.primary} />
+                <Feather
+                  name="hard-drive"
+                  size={16}
+                  color={COLORS.primary}
+                />
               </View>
+
               <View style={{ flex: 1 }}>
-                <Text style={styles.toggleTitle}>Allow Recording</Text>
-                <Text style={styles.toggleSubtitle}>Allow this session to be recorded</Text>
+                <Text style={styles.toggleTitle}>
+                  Allow Recording
+                </Text>
+
+                <Text style={styles.toggleSubtitle}>
+                  Allow this session to be recorded
+                </Text>
               </View>
+
               <Switch
                 value={allowRecording}
                 onValueChange={setAllowRecording}
-                trackColor={{ false: '#333', true: COLORS.primary }}
+                trackColor={{
+                  false: '#333',
+                  true: COLORS.primary,
+                }}
                 thumbColor="#FFF"
               />
             </View>
@@ -620,16 +919,30 @@ export default function GoLiveScreen() {
 
             <View style={styles.toggleRow}>
               <View style={styles.toggleIcon}>
-                <Feather name="gift" size={16} color={COLORS.primary} />
+                <Feather
+                  name="gift"
+                  size={16}
+                  color={COLORS.primary}
+                />
               </View>
+
               <View style={{ flex: 1 }}>
-                <Text style={styles.toggleTitle}>Allow Gifts & Tips</Text>
-                <Text style={styles.toggleSubtitle}>Let viewers support your session</Text>
+                <Text style={styles.toggleTitle}>
+                  Allow Gifts & Tips
+                </Text>
+
+                <Text style={styles.toggleSubtitle}>
+                  Let viewers support your session
+                </Text>
               </View>
+
               <Switch
                 value={allowGifts}
                 onValueChange={setAllowGifts}
-                trackColor={{ false: '#333', true: COLORS.primary }}
+                trackColor={{
+                  false: '#333',
+                  true: COLORS.primary,
+                }}
                 thumbColor="#FFF"
               />
             </View>
@@ -638,16 +951,30 @@ export default function GoLiveScreen() {
 
             <View style={styles.toggleRow}>
               <View style={styles.toggleIcon}>
-                <Feather name="message-circle" size={16} color={COLORS.primary} />
+                <Feather
+                  name="message-circle"
+                  size={16}
+                  color={COLORS.primary}
+                />
               </View>
+
               <View style={{ flex: 1 }}>
-                <Text style={styles.toggleTitle}>Allow Chat</Text>
-                <Text style={styles.toggleSubtitle}>Let viewers participate in chat</Text>
+                <Text style={styles.toggleTitle}>
+                  Allow Chat
+                </Text>
+
+                <Text style={styles.toggleSubtitle}>
+                  Let viewers participate in chat
+                </Text>
               </View>
+
               <Switch
                 value={allowChat}
                 onValueChange={setAllowChat}
-                trackColor={{ false: '#333', true: COLORS.primary }}
+                trackColor={{
+                  false: '#333',
+                  true: COLORS.primary,
+                }}
                 thumbColor="#FFF"
               />
             </View>
@@ -660,9 +987,22 @@ export default function GoLiveScreen() {
                 size={17}
                 color={eligible ? '#39C982' : COLORS.primary}
               />
-              <Text style={styles.eligibilityTitle}>CREATOR ELIGIBILITY</Text>
-              <TouchableOpacity onPress={loadEligibility} style={styles.refreshButton}>
-                <Feather name="refresh-cw" size={15} color={COLORS.textSecondary} />
+
+              <Text style={styles.eligibilityTitle}>
+                AGE & BROADCAST ELIGIBILITY
+              </Text>
+
+              <TouchableOpacity
+                onPress={() => void loadEligibility()}
+                style={styles.refreshButton}
+                accessibilityLabel="Refresh eligibility"
+                disabled={checkingEligibility}
+              >
+                <Feather
+                  name="refresh-cw"
+                  size={15}
+                  color={COLORS.textSecondary}
+                />
               </TouchableOpacity>
             </View>
 
@@ -670,21 +1010,26 @@ export default function GoLiveScreen() {
               <ActivityIndicator color={COLORS.primary} />
             ) : (
               <>
-                <Text style={styles.eligibilityMessage}>{eligibilityMessage()}</Text>
+                <Text style={styles.eligibilityMessage}>
+                  {eligibilityMessage()}
+                </Text>
+
                 {eligibilityError ? (
-                  <TouchableOpacity onPress={loadEligibility}>
-                    <Text style={styles.actionLink}>Try again</Text>
+                  <TouchableOpacity
+                    onPress={() => void loadEligibility()}
+                  >
+                    <Text style={styles.actionLink}>
+                      Try again
+                    </Text>
                   </TouchableOpacity>
                 ) : !ageVerified ? (
-                  <TouchableOpacity onPress={() => router.push('/age-verification')}>
-                    <Text style={styles.actionLink}>Complete age confirmation</Text>
-                  </TouchableOpacity>
-                ) : verificationStatus !== 'approved' ? (
-                  <TouchableOpacity onPress={() => router.push('/creator-verification')}>
+                  <TouchableOpacity
+                    onPress={() =>
+                      router.push('/age-verification')
+                    }
+                  >
                     <Text style={styles.actionLink}>
-                      {verificationStatus === 'pending'
-                        ? 'View verification request'
-                        : 'Open creator verification'}
+                      Complete age confirmation
                     </Text>
                   </TouchableOpacity>
                 ) : null}
@@ -700,11 +1045,21 @@ export default function GoLiveScreen() {
         <TouchableOpacity
           style={[
             styles.startBtn,
-            ((!activeSession && !eligible) || checkingEligibility) &&
+            ((!activeSession && !eligible) ||
+              checkingEligibility ||
+              actionInProgressRef.current) &&
               styles.disabledButton,
           ]}
-          onPress={activeSession ? handleResumeLive : handleStartLive}
-          disabled={checkingEligibility || (!activeSession && !eligible)}
+          onPress={
+            activeSession
+              ? handleResumeLive
+              : handleStartLive
+          }
+          disabled={
+            checkingEligibility ||
+            (!activeSession && !eligible)
+          }
+          activeOpacity={0.85}
         >
           <LinearGradient
             colors={['#FF9A2E', '#FF7A00']}
@@ -718,6 +1073,7 @@ export default function GoLiveScreen() {
               color="#000"
               style={{ marginRight: 8 }}
             />
+
             <Text style={styles.startBtnText}>
               {checkingEligibility
                 ? 'PLEASE WAIT...'
@@ -725,7 +1081,7 @@ export default function GoLiveScreen() {
                   ? 'RESUME LIVE'
                   : eligible
                     ? 'START LIVE'
-                    : 'VERIFICATION REQUIRED'}
+                    : 'AGE VERIFICATION REQUIRED'}
             </Text>
           </LinearGradient>
         </TouchableOpacity>
@@ -735,7 +1091,10 @@ export default function GoLiveScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
+  container: {
+    flex: 1,
+    backgroundColor: COLORS.background,
+  },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -743,7 +1102,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.lg,
     paddingVertical: SPACING.sm,
   },
-  headerTitle: { fontSize: 18, fontWeight: '900', color: COLORS.textPrimary },
+  headerTitle: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: COLORS.textPrimary,
+  },
   closeBtn: {
     width: 34,
     height: 34,
@@ -752,7 +1115,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  scrollContent: { paddingHorizontal: SPACING.lg },
+  scrollContent: {
+    paddingHorizontal: SPACING.lg,
+  },
   thumbnailPreviewImage: {
     width: '100%',
     height: 190,
@@ -795,7 +1160,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: 'rgba(255,255,255,0.18)',
     borderRadius: 10,
-  },  previewBox: {
+  },
+  previewBox: {
     minHeight: 170,
     borderRadius: 12,
     backgroundColor: COLORS.surface,
@@ -815,7 +1181,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 12,
   },
-  previewTitle: { color: COLORS.textPrimary, fontSize: 14, fontWeight: '800' },
+  previewTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 14,
+    fontWeight: '800',
+  },
   previewSubtitle: {
     color: COLORS.textSecondary,
     fontSize: 11,
@@ -841,7 +1211,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.06)',
   },
-  hint: { color: COLORS.textSecondary, fontSize: 10, marginTop: 5, marginBottom: 8 },
+  hint: {
+    color: COLORS.textSecondary,
+    fontSize: 10,
+    marginTop: 5,
+    marginBottom: 8,
+  },
   suggestLabel: {
     color: COLORS.textSecondary,
     fontSize: 10,
@@ -850,7 +1225,10 @@ const styles = StyleSheet.create({
     marginBottom: 7,
     letterSpacing: 0.6,
   },
-  chipsRow: { gap: 7, paddingBottom: 8 },
+  chipsRow: {
+    gap: 7,
+    paddingBottom: 8,
+  },
   chip: {
     paddingHorizontal: 13,
     paddingVertical: 8,
@@ -859,9 +1237,19 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.06)',
   },
-  chipActive: { backgroundColor: 'rgba(255,122,0,0.15)', borderColor: COLORS.primary },
-  chipText: { color: COLORS.textSecondary, fontSize: 11, fontWeight: '600' },
-  chipTextActive: { color: COLORS.primary, fontWeight: '800' },
+  chipActive: {
+    backgroundColor: 'rgba(255,122,0,0.15)',
+    borderColor: COLORS.primary,
+  },
+  chipText: {
+    color: COLORS.textSecondary,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  chipTextActive: {
+    color: COLORS.primary,
+    fontWeight: '800',
+  },
   freeCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -881,8 +1269,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  freeTitle: { color: COLORS.textPrimary, fontSize: 13, fontWeight: '800' },
-  freeSubtitle: { color: COLORS.textSecondary, fontSize: 11, lineHeight: 16, marginTop: 4 },
+  freeTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  freeSubtitle: {
+    color: COLORS.textSecondary,
+    fontSize: 11,
+    lineHeight: 16,
+    marginTop: 4,
+  },
   settingsCard: {
     backgroundColor: COLORS.surface,
     borderRadius: 12,
@@ -890,7 +1287,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.04)',
   },
-  toggleRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 13, gap: 10 },
+  toggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 13,
+    gap: 10,
+  },
   toggleIcon: {
     width: 34,
     height: 34,
@@ -899,9 +1301,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  toggleTitle: { color: COLORS.textPrimary, fontSize: 12, fontWeight: '700' },
-  toggleSubtitle: { color: COLORS.textSecondary, fontSize: 10, marginTop: 3 },
-  toggleDivider: { height: 1, backgroundColor: 'rgba(255,255,255,0.06)', marginLeft: 44 },
+  toggleTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  toggleSubtitle: {
+    color: COLORS.textSecondary,
+    fontSize: 10,
+    marginTop: 3,
+  },
+  toggleDivider: {
+    height: 1,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    marginLeft: 44,
+  },
   eligibilityCard: {
     marginTop: 18,
     padding: 14,
@@ -910,7 +1324,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.06)',
   },
-  eligibilityHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  eligibilityHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   eligibilityTitle: {
     flex: 1,
     color: COLORS.textSecondary,
@@ -918,14 +1336,21 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 0.8,
   },
-  refreshButton: { padding: 4 },
+  refreshButton: {
+    padding: 4,
+  },
   eligibilityMessage: {
     color: COLORS.textPrimary,
     fontSize: 12,
     lineHeight: 18,
     marginTop: 10,
   },
-  actionLink: { color: COLORS.primary, fontSize: 12, fontWeight: '800', marginTop: 10 },
+  actionLink: {
+    color: COLORS.primary,
+    fontSize: 12,
+    fontWeight: '800',
+    marginTop: 10,
+  },
   footer: {
     position: 'absolute',
     bottom: 0,
@@ -938,18 +1363,23 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: 'rgba(255,255,255,0.06)',
   },
-  startBtn: { borderRadius: 10, overflow: 'hidden' },
-  disabledButton: { opacity: 0.65 },
+  startBtn: {
+    borderRadius: 10,
+    overflow: 'hidden',
+  },
+  disabledButton: {
+    opacity: 0.65,
+  },
   startBtnGradient: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 15,
   },
-  startBtnText: { color: '#000', fontSize: 12, fontWeight: '900', letterSpacing: 0.8 },
+  startBtnText: {
+    color: '#000',
+    fontSize: 12,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+  },
 });
-
-
-
-
-

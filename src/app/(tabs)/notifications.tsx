@@ -1,14 +1,15 @@
-﻿import React, { useMemo, useState } from "react";
+﻿
+import React, { useMemo, useState } from "react";
 import {
   View,
   Text,
   StyleSheet,
-  SafeAreaView,
   StatusBar,
   ScrollView,
   Pressable,
   Platform,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 
@@ -27,7 +28,6 @@ type NotificationItem = {
   message: string;
   time: string;
   unread: boolean;
-  accent?: string;
 };
 
 type FilterType = "All" | "Unread";
@@ -77,7 +77,8 @@ const INITIAL_NOTIFICATIONS: NotificationItem[] = [
     id: "6",
     type: "system",
     title: "Welcome to EntStream",
-    message: "Your account is ready. Explore live sessions and connect with creators.",
+    message:
+      "Your account is ready. Explore live sessions and connect with creators.",
     time: "2 days ago",
     unread: false,
   },
@@ -91,14 +92,15 @@ const COLORS = {
   surfaceLight: "#191C21",
   border: "#24272D",
   orange: "#FF9626",
-  gold: "#F5B94C",
+  orangeDark: "#352414",
   white: "#F7F7F7",
   secondary: "#9297A1",
   muted: "#646A75",
-  unread: "#FF9626",
 };
 
-function getNotificationIcon(type: NotificationType): keyof typeof Ionicons.glyphMap {
+function getNotificationIcon(
+  type: NotificationType
+): keyof typeof Ionicons.glyphMap {
   switch (type) {
     case "live":
       return "radio";
@@ -121,13 +123,13 @@ function getNotificationColor(type: NotificationType) {
     case "live":
       return "#FF9626";
     case "follow":
-      return "#F5B94C";
+      return "#FFB15C";
     case "gift":
-      return "#E9A83C";
+      return "#F59B38";
     case "wallet":
-      return "#D8B46A";
+      return "#E99A45";
     case "comment":
-      return "#C9A36A";
+      return "#D88B39";
     case "system":
     default:
       return "#A8A18F";
@@ -140,48 +142,58 @@ export default function NotificationsScreen() {
   const [notifications, setNotifications] =
     useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
 
-  const [activeFilter, setActiveFilter] = useState<FilterType>("All");
+  const [activeFilter, setActiveFilter] =
+    useState<FilterType>("All");
 
   const unreadCount = useMemo(
-    () => notifications.filter((item) => item.unread).length,
+    () => notifications.filter(item => item.unread).length,
     [notifications]
   );
 
   const visibleNotifications = useMemo(() => {
     if (activeFilter === "Unread") {
-      return notifications.filter((item) => item.unread);
+      return notifications.filter(item => item.unread);
     }
 
     return notifications;
   }, [notifications, activeFilter]);
 
+  const goBack = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace("/(tabs)");
+    }
+  };
+
   const markAllAsRead = () => {
-    setNotifications((current) =>
-      current.map((item) => ({ ...item, unread: false }))
+    setNotifications(current =>
+      current.map(item => ({
+        ...item,
+        unread: false,
+      }))
     );
   };
 
   const markAsRead = (id: string) => {
-    setNotifications((current) =>
-      current.map((item) =>
-        item.id === id ? { ...item, unread: false } : item
+    setNotifications(current =>
+      current.map(item =>
+        item.id === id
+          ? { ...item, unread: false }
+          : item
       )
     );
-  };
-
-  const clearNotifications = () => {
-    setNotifications([]);
   };
 
   const handleNotificationPress = (item: NotificationItem) => {
     markAsRead(item.id);
 
-    // Notification destinations can be connected to their respective
-    // application routes when the corresponding feature is available.
+    // Notification destinations can be connected to their
+    // respective application routes when those features are ready.
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={["top"]}>
       <StatusBar
         barStyle="light-content"
         backgroundColor={COLORS.background}
@@ -190,19 +202,22 @@ export default function NotificationsScreen() {
       <View style={styles.container}>
         <View style={styles.header}>
           <Pressable
-            onPress={() => router.back()}
+            onPress={goBack}
             style={styles.backButton}
             hitSlop={10}
           >
-            <Ionicons name="arrow-back" size={22} color={COLORS.white} />
+            <Ionicons
+              name="arrow-back"
+              size={22}
+              color={COLORS.white}
+            />
           </Pressable>
 
           <View style={styles.headerTitleContainer}>
-            <Text style={styles.headerTitle}>Notifications</Text>
-
+            <Text style={styles.headerTitle}>
+              Notifications
+            </Text>
           </View>
-
-
         </View>
 
         <View style={styles.summaryCard}>
@@ -218,8 +233,11 @@ export default function NotificationsScreen() {
             <Text style={styles.summaryTitle}>
               {unreadCount === 0
                 ? "You're all caught up"
-                : `${unreadCount} new notification${unreadCount === 1 ? "" : "s"}`}
+                : `${unreadCount} new notification${
+                    unreadCount === 1 ? "" : "s"
+                  }`}
             </Text>
+
             <Text style={styles.summarySubtitle}>
               {unreadCount === 0
                 ? "There is nothing new to review"
@@ -228,13 +246,15 @@ export default function NotificationsScreen() {
           </View>
 
           <View style={styles.summaryCount}>
-            <Text style={styles.summaryCountText}>{unreadCount}</Text>
+            <Text style={styles.summaryCountText}>
+              {unreadCount}
+            </Text>
           </View>
         </View>
 
         <View style={styles.filterHeader}>
           <View style={styles.filterTabs}>
-            {FILTERS.map((filter) => {
+            {FILTERS.map(filter => {
               const selected = activeFilter === filter;
 
               return (
@@ -257,7 +277,9 @@ export default function NotificationsScreen() {
 
                   {filter === "Unread" && unreadCount > 0 && (
                     <View style={styles.filterBadge}>
-                      <Text style={styles.filterBadgeText}>{unreadCount}</Text>
+                      <Text style={styles.filterBadgeText}>
+                        {unreadCount}
+                      </Text>
                     </View>
                   )}
                 </Pressable>
@@ -273,8 +295,13 @@ export default function NotificationsScreen() {
             <Ionicons
               name="checkmark-done"
               size={15}
-              color={unreadCount === 0 ? COLORS.muted : COLORS.orange}
+              color={
+                unreadCount === 0
+                  ? COLORS.muted
+                  : COLORS.orange
+              }
             />
+
             <Text
               style={[
                 styles.markAllText,
@@ -293,9 +320,11 @@ export default function NotificationsScreen() {
         >
           {visibleNotifications.length > 0 ? (
             <>
-              <Text style={styles.sectionLabel}>RECENT ACTIVITY</Text>
+              <Text style={styles.sectionLabel}>
+                RECENT ACTIVITY
+              </Text>
 
-              {visibleNotifications.map((item) => {
+              {visibleNotifications.map(item => {
                 const iconColor = getNotificationColor(item.type);
 
                 return (
@@ -310,7 +339,9 @@ export default function NotificationsScreen() {
                     <View
                       style={[
                         styles.notificationIcon,
-                        { backgroundColor: `${iconColor}18` },
+                        {
+                          backgroundColor: `${iconColor}18`,
+                        },
                       ]}
                     >
                       <Ionicons
@@ -325,7 +356,8 @@ export default function NotificationsScreen() {
                         <Text
                           style={[
                             styles.notificationTitle,
-                            item.unread && styles.notificationTitleUnread,
+                            item.unread &&
+                              styles.notificationTitleUnread,
                           ]}
                           numberOfLines={1}
                         >
@@ -344,7 +376,9 @@ export default function NotificationsScreen() {
                         {item.message}
                       </Text>
 
-                      <Text style={styles.notificationTime}>{item.time}</Text>
+                      <Text style={styles.notificationTime}>
+                        {item.time}
+                      </Text>
                     </View>
 
                     <Ionicons
@@ -363,6 +397,7 @@ export default function NotificationsScreen() {
                   size={15}
                   color={COLORS.muted}
                 />
+
                 <Text style={styles.bottomNoteText}>
                   You're up to date with your EntStream activity
                 </Text>
@@ -392,21 +427,23 @@ export default function NotificationsScreen() {
                   : "When something happens on EntStream, you'll see it here."}
               </Text>
 
-              {activeFilter === "Unread" && notifications.length > 0 && (
-                <Pressable
-                  onPress={() => setActiveFilter("All")}
-                  style={styles.emptyAction}
-                >
-                  <Text style={styles.emptyActionText}>
-                    View all notifications
-                  </Text>
-                  <Ionicons
-                    name="arrow-forward"
-                    size={16}
-                    color={COLORS.background}
-                  />
-                </Pressable>
-              )}
+              {activeFilter === "Unread" &&
+                notifications.length > 0 && (
+                  <Pressable
+                    onPress={() => setActiveFilter("All")}
+                    style={styles.emptyAction}
+                  >
+                    <Text style={styles.emptyActionText}>
+                      View all notifications
+                    </Text>
+
+                    <Ionicons
+                      name="arrow-forward"
+                      size={16}
+                      color={COLORS.background}
+                    />
+                  </Pressable>
+                )}
             </View>
           )}
         </ScrollView>
@@ -451,21 +488,6 @@ const styles = StyleSheet.create({
     fontSize: 21,
     fontWeight: "800",
     letterSpacing: -0.5,
-  },
-  headerSubtitle: {
-    color: COLORS.secondary,
-    fontSize: 11,
-    marginTop: 4,
-  },
-  headerMoreButton: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
   },
   summaryCard: {
     marginHorizontal: 18,
@@ -726,4 +748,3 @@ const styles = StyleSheet.create({
     fontWeight: "800",
   },
 });
-

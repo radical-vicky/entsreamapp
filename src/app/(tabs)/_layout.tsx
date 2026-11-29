@@ -1,11 +1,11 @@
+
 import { useEffect, useState } from "react";
-import { Tabs } from "expo-router";
+import { Tabs, useRouter } from "expo-router";
 import { View, StyleSheet, Platform } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { supabase } from "../../lib/supabase";
 
-// UNIFIED THEME
 const C = {
   bg: "#08090B",
   primary: "#FF9626",
@@ -15,6 +15,7 @@ const C = {
 
 export default function TabLayout() {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const [isAdmin, setIsAdmin] = useState(false);
 
   useEffect(() => {
@@ -22,14 +23,20 @@ export default function TabLayout() {
 
     const checkAdmin = async () => {
       const { data, error } = await supabase.auth.getUser();
+
       if (!mounted) return;
-      setIsAdmin(!error && data.user?.app_metadata?.entstream_admin === true);
+
+      setIsAdmin(
+        !error && data.user?.app_metadata?.entstream_admin === true
+      );
     };
 
-    checkAdmin();
+    void checkAdmin();
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(() => {
-      checkAdmin();
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(() => {
+      void checkAdmin();
     });
 
     return () => {
@@ -38,7 +45,10 @@ export default function TabLayout() {
     };
   }, []);
 
-  const bottomInset = Platform.OS === "android" ? Math.max(insets.bottom, 12) : insets.bottom;
+  const bottomInset =
+    Platform.OS === "android"
+      ? Math.max(insets.bottom, 12)
+      : insets.bottom;
 
   return (
     <Tabs
@@ -61,17 +71,21 @@ export default function TabLayout() {
       <Tabs.Screen
         name="index"
         options={{
-          tabBarIcon: ({ color }) => <Feather name="home" size={24} color={color} />,
+          tabBarIcon: ({ color }) => (
+            <Feather name="home" size={24} color={color} />
+          ),
         }}
       />
+
       <Tabs.Screen
         name="search"
         options={{
-          tabBarIcon: ({ color }) => <Feather name="search" size={24} color={color} />,
+          tabBarIcon: ({ color }) => (
+            <Feather name="search" size={24} color={color} />
+          ),
         }}
       />
-      
-      {/* CENTER + BUTTON */}
+
       <Tabs.Screen
         name="golive"
         options={{
@@ -84,8 +98,7 @@ export default function TabLayout() {
         listeners={{
           tabPress: (e) => {
             e.preventDefault();
-            const { router } = require('expo-router');
-            router.push('/(tabs)/golive');
+            router.push("/(tabs)/golive");
           },
         }}
       />
@@ -93,35 +106,38 @@ export default function TabLayout() {
       <Tabs.Screen
         name="messages"
         options={{
-          tabBarIcon: ({ color }) => <Feather name="message-circle" size={24} color={color} />,
-        }}
-      />
-      <Tabs.Screen
-        name="profile"
-        options={{
-          tabBarIcon: ({ color }) => <Feather name="user" size={24} color={color} />,
+          tabBarIcon: ({ color }) => (
+            <Feather name="message-circle" size={24} color={color} />
+          ),
         }}
       />
 
-      {/* ADMIN TAB (Only shows if logged in as admin) */}
       <Tabs.Screen
-        name="admin"
+        name="profile"
         options={{
-          href: isAdmin ? "/admin" : null,
-          tabBarIcon: ({ color }) => <Feather name="shield" size={24} color={color} />,
-        }}
-        listeners={{
-          tabPress: (e) => {
-            e.preventDefault();
-            if (isAdmin) {
-              const { router } = require('expo-router');
-              router.push('/admin');
-            }
-          },
+          tabBarIcon: ({ color }) => (
+            <Feather name="user" size={24} color={color} />
+          ),
         }}
       />
-          <Tabs.Screen name="settings" options={{ href: null, tabBarStyle: { display: "none" } }} />
-</Tabs>
+
+      {/* Hidden from the bottom bar, but available for navigation */}
+      <Tabs.Screen
+        name="notifications"
+        options={{
+          href: null,
+          tabBarStyle: { display: "none" },
+        }}
+      />
+
+      <Tabs.Screen
+        name="settings"
+        options={{
+          href: null,
+          tabBarStyle: { display: "none" },
+        }}
+      />
+    </Tabs>
   );
 }
 
@@ -133,11 +149,11 @@ const styles = StyleSheet.create({
     backgroundColor: C.primary,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 20, // Lifts the button up
+    marginBottom: 20,
     shadowColor: C.primary,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.4,
     shadowRadius: 8,
-    elevation: 8, // Required for Android shadow
+    elevation: 8,
   },
 });

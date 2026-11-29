@@ -91,7 +91,6 @@ function isNetworkError(error: unknown): boolean {
   ].some(term => normalized.includes(term));
 }
 
-// SHIMMER SKELETON
 function SkeletonCard() {
   const pulse = useRef(new Animated.Value(0.3)).current;
 
@@ -247,39 +246,77 @@ export default function HomeScreen() {
     }
   }, []);
 
-  // Refresh whenever Home becomes active.
   useFocusEffect(
     useCallback(() => {
-      fetchStreams();
+      void fetchStreams();
 
       return undefined;
     }, [fetchStreams])
   );
 
-  // Listen for live session changes.
   useEffect(() => {
-    const channel = supabase
-      .channel('public:live_sessions')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'live_sessions',
-        },
-        () => {
-          fetchStreams();
-        }
-      )
-      .subscribe();
+    let active = true;
+
+    const uniqueChannelId =
+      `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+    const channelTopic =
+      `home-live-sessions-feed-${uniqueChannelId}`;
+
+    const channel = supabase.channel(channelTopic);
+
+    channel.on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'live_sessions',
+      },
+      payload => {
+        if (!active) return;
+
+        console.log(
+          '[EntStream Home] Live session changed:',
+          payload.eventType
+        );
+
+        void fetchStreams();
+      }
+    );
+
+    channel.subscribe((status, error) => {
+      if (!active) return;
+
+      if (status === 'SUBSCRIBED') {
+        console.log(
+          '[EntStream Home] Realtime connected:',
+          channelTopic
+        );
+      }
+
+      if (
+        status === 'CHANNEL_ERROR' ||
+        status === 'TIMED_OUT'
+      ) {
+        console.warn(
+          '[EntStream Home] Realtime subscription issue:',
+          error || status
+        );
+      }
+    });
 
     return () => {
-      supabase.removeChannel(channel);
+      active = false;
+
+      void supabase.removeChannel(channel).catch(error => {
+        console.warn(
+          '[EntStream Home] Could not remove Realtime channel:',
+          error
+        );
+      });
     };
   }, [fetchStreams]);
 
-  // Owners return to their broadcast screen.
-  // Other users enter the session as viewers.
   const openLive = useCallback(
     async (stream: LiveSession) => {
       try {
@@ -314,20 +351,18 @@ export default function HomeScreen() {
     if (requestInProgress.current) return;
 
     setRefreshing(true);
-    fetchStreams();
+    void fetchStreams();
   }, [fetchStreams]);
 
   const handleRetry = useCallback(() => {
     setLoading(true);
     setLoadError('');
-    fetchStreams(true);
+    void fetchStreams(true);
   }, [fetchStreams]);
 
   const visibleStreams = streams.filter(stream => {
     if (activeCategory === 'All') return true;
 
-    // Category filtering can be connected to your actual
-    // session/profile category field when available.
     return true;
   });
 
@@ -342,23 +377,15 @@ export default function HomeScreen() {
             activeOpacity={0.7}
             onPress={() => router.push('/(tabs)/search')}
           >
-            <Feather
-              name="search"
-              size={24}
-              color={C.textPrimary}
-            />
+            <Feather name="search" size={24} color={C.textPrimary} />
           </TouchableOpacity>
 
           <TouchableOpacity
             style={styles.iconBtn}
             activeOpacity={0.7}
-            onPress={() => router.push('/notifications')}
+            onPress={() => router.push('/(tabs)/notifications')}
           >
-            <Feather
-              name="bell"
-              size={24}
-              color={C.textPrimary}
-            />
+            <Feather name="bell" size={24} color={C.textPrimary} />
           </TouchableOpacity>
         </View>
       </View>
@@ -424,20 +451,12 @@ export default function HomeScreen() {
         ) : loadError ? (
           <View style={styles.errorContainer}>
             <View style={styles.errorIcon}>
-              <Feather
-                name="wifi-off"
-                size={25}
-                color={C.primary}
-              />
+              <Feather name="wifi-off" size={25} color={C.primary} />
             </View>
 
-            <Text style={styles.errorTitle}>
-              Connection problem
-            </Text>
+            <Text style={styles.errorTitle}>Connection problem</Text>
 
-            <Text style={styles.errorText}>
-              {loadError}
-            </Text>
+            <Text style={styles.errorText}>{loadError}</Text>
 
             <TouchableOpacity
               style={styles.retryButton}
@@ -446,20 +465,11 @@ export default function HomeScreen() {
               activeOpacity={0.8}
             >
               {retrying ? (
-                <ActivityIndicator
-                  color="#000"
-                  size="small"
-                />
+                <ActivityIndicator color="#000" size="small" />
               ) : (
                 <>
-                  <Feather
-                    name="refresh-cw"
-                    size={15}
-                    color="#000"
-                  />
-                  <Text style={styles.retryText}>
-                    Try again
-                  </Text>
+                  <Feather name="refresh-cw" size={15} color="#000" />
+                  <Text style={styles.retryText}>Try again</Text>
                 </>
               )}
             </TouchableOpacity>
@@ -467,11 +477,7 @@ export default function HomeScreen() {
         ) : visibleStreams.length === 0 ? (
           <View style={styles.emptyContainer}>
             <View style={styles.emptyIcon}>
-              <Feather
-                name="video"
-                size={26}
-                color={C.textSecondary}
-              />
+              <Feather name="video" size={26} color={C.textSecondary} />
             </View>
 
             <Text style={styles.emptyTitle}>
@@ -488,20 +494,15 @@ export default function HomeScreen() {
               disabled={retrying}
               activeOpacity={0.8}
             >
-              <Text style={styles.refreshButtonText}>
-                Refresh
-              </Text>
+              <Text style={styles.refreshButtonText}>Refresh</Text>
             </TouchableOpacity>
           </View>
         ) : (
           <View style={styles.grid}>
             {visibleStreams.map(stream => {
-              const creatorName =
-                stream.creator_name || 'Creator';
+              const creatorName = stream.creator_name || 'Creator';
 
-              const flag = countryToFlag(
-                stream.creator_country
-              );
+              const flag = countryToFlag(stream.creator_country);
 
               const avatarSource = stream.creator_avatar
                 ? { uri: stream.creator_avatar }
@@ -541,19 +542,11 @@ export default function HomeScreen() {
                     <View style={styles.topBadges}>
                       <View style={styles.liveBadge}>
                         <View style={styles.liveDot} />
-
-                        <Text style={styles.liveBadgeText}>
-                          LIVE
-                        </Text>
+                        <Text style={styles.liveBadgeText}>LIVE</Text>
                       </View>
 
                       <View style={styles.viewersBadge}>
-                        <Feather
-                          name="eye"
-                          size={10}
-                          color="#FFF"
-                        />
-
+                        <Feather name="eye" size={10} color="#FFF" />
                         <Text style={styles.viewersText}>
                           {formattedViews}
                         </Text>
@@ -574,17 +567,11 @@ export default function HomeScreen() {
                           {creatorName}
                         </Text>
 
-                        <Text style={styles.flagText}>
-                          {flag}
-                        </Text>
+                        <Text style={styles.flagText}>{flag}</Text>
                       </View>
 
                       <View style={styles.camIconBox}>
-                        <Feather
-                          name="video"
-                          size={14}
-                          color="#000"
-                        />
+                        <Feather name="video" size={14} color="#000" />
                       </View>
                     </View>
                   </View>
@@ -605,7 +592,6 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: C.bg,
   },
-
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -613,33 +599,27 @@ const styles = StyleSheet.create({
     paddingHorizontal: PADDING,
     paddingVertical: 16,
   },
-
   logoTitle: {
     color: C.textPrimary,
     fontSize: 26,
     fontWeight: '900',
     letterSpacing: -0.5,
   },
-
   headerIcons: {
     flexDirection: 'row',
   },
-
   iconBtn: {
     padding: 4,
     marginLeft: 16,
   },
-
   scrollContent: {
     paddingBottom: 20,
   },
-
   categoriesRow: {
     paddingHorizontal: PADDING,
     paddingVertical: 12,
     gap: 10,
   },
-
   categoryPill: {
     paddingHorizontal: 20,
     paddingVertical: 10,
@@ -648,22 +628,18 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: C.border,
   },
-
   categoryPillActive: {
     backgroundColor: C.primary,
     borderColor: C.primary,
   },
-
   categoryText: {
     color: C.textSecondary,
     fontSize: 14,
     fontWeight: '600',
   },
-
   categoryTextActive: {
     color: '#000',
   },
-
   sectionHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -672,26 +648,22 @@ const styles = StyleSheet.create({
     marginTop: 12,
     marginBottom: 16,
   },
-
   sectionTitle: {
     color: C.textPrimary,
     fontSize: 22,
     fontWeight: '800',
   },
-
   seeAll: {
     color: C.primary,
     fontSize: 14,
     fontWeight: '700',
   },
-
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     paddingHorizontal: PADDING,
     gap: GAP,
   },
-
   card: {
     width: CARD_WIDTH,
     height: CARD_WIDTH * 1.4,
@@ -699,17 +671,14 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: C.surface,
   },
-
   cardImageContainer: {
     flex: 1,
     position: 'relative',
   },
-
   cardImage: {
     width: '100%',
     height: '100%',
   },
-
   topBadges: {
     position: 'absolute',
     top: 8,
@@ -719,7 +688,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-
   liveBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -729,20 +697,17 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     gap: 4,
   },
-
   liveDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
     backgroundColor: C.success,
   },
-
   liveBadgeText: {
     color: '#FFF',
     fontSize: 9,
     fontWeight: '800',
   },
-
   viewersBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -752,13 +717,11 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     gap: 3,
   },
-
   viewersText: {
     color: '#FFF',
     fontSize: 9,
     fontWeight: '700',
   },
-
   bottomOverlay: {
     position: 'absolute',
     bottom: 8,
@@ -768,7 +731,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-
   userInfo: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -777,7 +739,6 @@ const styles = StyleSheet.create({
     paddingRight: 6,
     borderRadius: 16,
   },
-
   avatarImg: {
     width: 24,
     height: 24,
@@ -786,19 +747,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#FFF',
   },
-
   cardName: {
     color: '#FFF',
     fontSize: 11,
     fontWeight: 'bold',
     flex: 1,
   },
-
   flagText: {
     fontSize: 12,
     marginRight: 4,
   },
-
   camIconBox: {
     width: 28,
     height: 28,
@@ -807,13 +765,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-
   errorContainer: {
     alignItems: 'center',
     paddingHorizontal: 28,
     paddingVertical: 48,
   },
-
   errorIcon: {
     width: 58,
     height: 58,
@@ -823,21 +779,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 16,
   },
-
   errorTitle: {
     color: C.textPrimary,
     fontSize: 17,
     fontWeight: '800',
     marginBottom: 8,
   },
-
   errorText: {
     color: C.textSecondary,
     fontSize: 13,
     textAlign: 'center',
     lineHeight: 20,
   },
-
   retryButton: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -850,19 +803,16 @@ const styles = StyleSheet.create({
     marginTop: 20,
     minWidth: 120,
   },
-
   retryText: {
     color: '#000',
     fontSize: 13,
     fontWeight: '800',
   },
-
   emptyContainer: {
     alignItems: 'center',
     paddingHorizontal: 28,
     paddingVertical: 48,
   },
-
   emptyIcon: {
     width: 58,
     height: 58,
@@ -872,7 +822,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 16,
   },
-
   emptyTitle: {
     color: C.textPrimary,
     fontSize: 16,
@@ -880,14 +829,12 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     textAlign: 'center',
   },
-
   emptyText: {
     color: C.textSecondary,
     fontSize: 13,
     textAlign: 'center',
     lineHeight: 20,
   },
-
   refreshButton: {
     marginTop: 18,
     paddingHorizontal: 20,
@@ -896,7 +843,6 @@ const styles = StyleSheet.create({
     borderColor: C.border,
     borderRadius: 8,
   },
-
   refreshButtonText: {
     color: C.primary,
     fontSize: 13,

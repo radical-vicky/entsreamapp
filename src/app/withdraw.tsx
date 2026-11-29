@@ -1,249 +1,1288 @@
-﻿import React, { useCallback, useEffect, useState } from "react";
+﻿
+import React, { useCallback, useState } from 'react';
 import {
-  ActivityIndicator, Alert, ScrollView, StatusBar, StyleSheet,
-  Text, TextInput, TouchableOpacity, View,
-} from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { Feather } from "@expo/vector-icons";
-import { useRouter } from "expo-router";
-import { supabase } from "../lib/supabase";
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Feather } from '@expo/vector-icons';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { COLORS, SPACING } from '../theme';
+import { supabase } from '../lib/supabase';
 
-const C = {
-  bg: "#08090B", panel: "#121316", border: "#292A2F",
-  text: "#F5F5F5", muted: "#92939A", orange: "#FF9626",
-  green: "#35C98A", red: "#FF6B55",
-};
+const ORANGE = '#FF9626';
+const ORANGE_LIGHT = '#FFB15C';
+const SURFACE = '#141414';
+const SURFACE_LIGHT = '#1B1B1B';
+const MUTED = '#858585';
 
-type RequestRow = {
+const MIN_WITHDRAWAL = 100;
+
+type Withdrawal = {
   id: string;
-  amount: number;
-  payout_method: string;
-  status: string;
+  amount: number | string;
+  payout_phone: string;
+  status: 'pending' | 'paid' | 'rejected';
   requested_at: string;
-  admin_note: string | null;
+  reviewed_at?: string | null;
+  admin_note?: string | null;
+  payout_reference?: string | null;
 };
 
-const money = (value: number) =>
-  `KSh ${Number(value || 0).toLocaleString("en-KE", { maximumFractionDigits: 2 })}`;
+function formatKES(value: number | string | null | undefined) {
+  const amount = Number(value ?? 0);
+
+  return `KSh ${amount.toLocaleString('en-KE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function formatDate(value: string) {
+  if (!value) return '';
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return '';
+
+  return date.toLocaleString('en-KE', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function normalizeKenyanPhone(value: string): string | null {
+  const digits = value.replace(/\D/g, '');
+
+  if (/^0[17]\d{8}$/.test(digits)) {
+    return `254${digits.substring(1)}`;
+  }
+
+  if (/^254[17]\d{8}$/.test(digits)) {
+    return digits;
+  }
+
+  return null;
+}
+
+function getStatusColor(status: Withdrawal['status']) {
+  switch (status) {
+    case 'paid':
+      return '#36C98F';
+    case 'rejected':
+      return '#FF6262';
+    default:
+      return ORANGE_LIGHT;
+  }
+}
 
 export default function WithdrawScreen() {
   const router = useRouter();
+
   const [balance, setBalance] = useState(0);
-  const [reserved, setReserved] = useState(0);
-  const [requests, setRequests] = useState<RequestRow[]>([]);
-  const [amount, setAmount] = useState("");
-  const [phone, setPhone] = useState("");
+  const [amount, setAmount] = useState('');
+  const [phone, setPhone] = useState('');
+  const [withdrawals, setWithdrawals] = useState<Withdrawal[]>([]);
+
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
 
-  const load = useCallback(async () => {
-    setError("");
+  const loadData = useCallback(async (showLoader = true) => {
+    if (showLoader) {
+      setLoading(true);
+    }
+
     try {
-      const { data: auth } = await supabase.auth.getUser();
-      if (!auth.user) throw new Error("Please sign in again.");
+      const {
+        data: { user },
+        error: authError,
+      } = await supabase.auth.getUser();
 
-      const [walletResult, requestResult] = await Promise.all([
-        supabase.from("creator_wallets").select("balance").eq("creator_id", auth.user.id).maybeSingle(),
-        supabase.from("creator_withdrawal_requests")
-          .select("id,amount,payout_method,status,requested_at,admin_note")
-          .eq("creator_id", auth.user.id)
-          .order("requested_at", { ascending: false })
-          .limit(50),
+      if (authError) throw authError;
+
+      if (!user) {
+        setBalance(0);
+        setWithdrawals([]);
+        Alert.alert(
+          'Login required',
+          'Please log in to access your creator earnings.'
+        );
+        router.replace('/login');
+        return;
+      }
+
+      const [walletResult, historyResult] = await Promise.all([
+        supabase
+          .from('creator_wallets')
+          .select('balance')
+          .eq('creator_id', user.id)
+          .maybeSingle(),
+
+        supabase
+          .from('creator_withdrawal_requests')
+          .select(
+            'id, amount, payout_phone, status, requested_at, reviewed_at, admin_note, payout_reference'
+          )
+          .eq('creator_id', user.id)
+          .order('requested_at', { ascending: false })
+          .limit(30),
       ]);
 
-      if (walletResult.error) throw walletResult.error;
-      if (requestResult.error) throw requestResult.error;
+      if (walletResult.error) {
+        throw walletResult.error;
+      }
 
-      const rows = (requestResult.data ?? []) as RequestRow[];
+      if (historyResult.error) {
+        throw historyResult.error;
+      }
+
       setBalance(Number(walletResult.data?.balance ?? 0));
-      setRequests(rows);
-      setReserved(rows.filter((r) => r.status === "pending").reduce((sum, r) => sum + Number(r.amount), 0));
-    } catch (e: any) {
-      setError(e?.message ?? "Unable to load your withdrawal details.");
+      setWithdrawals((historyResult.data ?? []) as Withdrawal[]);
+    } catch (error: any) {
+      console.error('Withdrawal screen loading error:', error);
+
+      Alert.alert(
+        'Unable to load withdrawals',
+        error?.message ||
+          'Please check your connection and try again.'
+      );
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
-  }, []);
+  }, [router]);
 
-  useEffect(() => { load(); }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      loadData(true);
+    }, [loadData])
+  );
 
-  const available = Math.max(0, balance - reserved);
+  const onRefresh = () => {
+    setRefreshing(true);
+    loadData(false);
+  };
 
-  const submit = async () => {
-    const value = Number(amount.replace(/,/g, "").trim());
-    const account = phone.trim();
+  const handleWithdraw = () => {
+    if (submitting) return;
 
-    if (!Number.isFinite(value) || value <= 0) {
-      Alert.alert("Invalid amount", "Enter a valid withdrawal amount.");
+    const numericAmount = Number(amount);
+
+    if (!amount.trim() || !Number.isFinite(numericAmount)) {
+      Alert.alert(
+        'Invalid amount',
+        'Enter a valid withdrawal amount.'
+      );
       return;
     }
-    if (value > available) {
-      Alert.alert("Insufficient balance", `Your available balance is ${money(available)}.`);
+
+    if (numericAmount < MIN_WITHDRAWAL) {
+      Alert.alert(
+        'Minimum withdrawal',
+        'The minimum withdrawal amount is KSh 100.'
+      );
       return;
     }
-    if (account.length < 5) {
-      Alert.alert("M-Pesa number required", "Enter the number that should receive your payout.");
+
+    if (numericAmount > balance) {
+      Alert.alert(
+        'Insufficient earnings',
+        'Your available creator earnings are not enough for this withdrawal.'
+      );
       return;
     }
+
+    const normalizedPhone = normalizeKenyanPhone(phone);
+
+    if (!normalizedPhone) {
+      Alert.alert(
+        'Invalid M-Pesa number',
+        'Enter a valid Kenyan M-Pesa number, for example 0712345678 or 254712345678.'
+      );
+      return;
+    }
+
+    Alert.alert(
+      'Confirm withdrawal',
+      `Withdraw ${formatKES(numericAmount)} to M-Pesa number ${normalizedPhone}?`,
+      [
+        {
+          text: 'Cancel',
+          style: 'cancel',
+        },
+        {
+          text: 'Confirm',
+          onPress: () => submitWithdrawal(
+            numericAmount,
+            normalizedPhone
+          ),
+        },
+      ]
+    );
+  };
+
+  const submitWithdrawal = async (
+    numericAmount: number,
+    normalizedPhone: string
+  ) => {
+    if (submitting) return;
 
     setSubmitting(true);
-    try {
-      const { error: rpcError } = await supabase.rpc("request_creator_withdrawal", {
-        requested_amount: value,
-        requested_method: "M-Pesa",
-        requested_account: account,
-      });
-      if (rpcError) throw rpcError;
 
-      setAmount("");
-      Alert.alert("Request submitted", "Your withdrawal request is awaiting administrator review.");
-      await load();
-    } catch (e: any) {
-      Alert.alert("Request failed", e?.message ?? "Unable to submit your request.");
+    try {
+      const {
+        data: { user },
+        error: authError,
+      } = await supabase.auth.getUser();
+
+      if (authError) throw authError;
+
+      if (!user) {
+        throw new Error('Your session has expired. Please log in again.');
+      }
+
+      const { data, error } = await supabase.rpc(
+        'request_creator_withdrawal',
+        {
+          target_creator_id: user.id,
+          target_amount: numericAmount,
+          target_phone: normalizedPhone,
+        }
+      );
+
+      if (error) throw error;
+
+      setAmount('');
+      setPhone('');
+
+      await loadData(false);
+
+      Alert.alert(
+        'Withdrawal requested',
+        'Your withdrawal request has been submitted successfully. You can track its status in your withdrawal history.'
+      );
+    } catch (error: any) {
+      console.error('Withdrawal submission error:', error);
+
+      Alert.alert(
+        'Withdrawal unsuccessful',
+        error?.message ||
+          'We could not submit your withdrawal request. Please try again.'
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
-  return (
-    <SafeAreaView style={s.safe} edges={["top", "bottom"]}>
-      <StatusBar barStyle="light-content" backgroundColor={C.bg} />
-      <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
-        <TouchableOpacity style={s.back} onPress={() => router.back()}>
-          <Feather name="arrow-left" size={20} color={C.text} />
-          <Text style={s.backText}>Back</Text>
-        </TouchableOpacity>
+  const renderWithdrawal = (item: Withdrawal) => {
+    const statusColor = getStatusColor(item.status);
 
-        <Text style={s.eyebrow}>CREATOR WALLET</Text>
-        <Text style={s.heading}>Withdraw funds</Text>
-        <Text style={s.subtitle}>Request a payout from your earned balance.</Text>
-
-        <View style={s.balanceCard}>
-          <Text style={s.balanceLabel}>AVAILABLE TO WITHDRAW</Text>
-          <Text style={s.balance}>{money(available)}</Text>
-          <View style={s.balanceDivider} />
-          <View style={s.balanceRow}>
-            <Text style={s.balanceSmall}>Wallet balance</Text>
-            <Text style={s.balanceSmall}>{money(balance)}</Text>
+    return (
+      <View key={item.id} style={styles.historyCard}>
+        <View style={styles.historyTop}>
+          <View style={styles.historyIcon}>
+            <Feather
+              name="smartphone"
+              size={18}
+              color={ORANGE}
+            />
           </View>
-          <View style={s.balanceRow}>
-            <Text style={s.balanceSmall}>Pending requests</Text>
-            <Text style={s.balanceSmall}>{money(reserved)}</Text>
+
+          <View style={styles.historyDetails}>
+            <Text style={styles.historyAmount}>
+              {formatKES(item.amount)}
+            </Text>
+
+            <Text style={styles.historyPhone}>
+              M-Pesa · {item.payout_phone}
+            </Text>
+          </View>
+
+          <View
+            style={[
+              styles.statusBadge,
+              { backgroundColor: `${statusColor}18` },
+            ]}
+          >
+            <View
+              style={[
+                styles.statusDot,
+                { backgroundColor: statusColor },
+              ]}
+            />
+            <Text
+              style={[
+                styles.statusText,
+                { color: statusColor },
+              ]}
+            >
+              {item.status.toUpperCase()}
+            </Text>
           </View>
         </View>
 
-        <Text style={s.section}>NEW WITHDRAWAL</Text>
-        <View style={s.card}>
-          <Text style={s.label}>PAYOUT METHOD</Text>
-          <View style={s.method}>
-            <Feather name="smartphone" size={19} color={C.orange} />
-            <Text style={s.methodText}>M-Pesa</Text>
-            <Text style={s.methodTag}>KENYA</Text>
+        <View style={styles.historyDivider} />
+
+        <View style={styles.historyBottom}>
+          <Text style={styles.historyDate}>
+            {formatDate(item.requested_at)}
+          </Text>
+
+          {item.status === 'paid' && item.payout_reference ? (
+            <Text style={styles.referenceText}>
+              Ref: {item.payout_reference}
+            </Text>
+          ) : null}
+        </View>
+
+        {item.status === 'rejected' && item.admin_note ? (
+          <View style={styles.rejectionNote}>
+            <Feather
+              name="info"
+              size={14}
+              color="#FF7777"
+            />
+            <Text style={styles.rejectionText}>
+              {item.admin_note}
+            </Text>
           </View>
+        ) : null}
+      </View>
+    );
+  };
 
-          <Text style={s.label}>AMOUNT (KES)</Text>
-          <TextInput
-            value={amount}
-            onChangeText={setAmount}
-            keyboardType="decimal-pad"
-            placeholder="e.g. 1000"
-            placeholderTextColor="#666870"
-            style={s.input}
-          />
+  if (loading) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <StatusBar barStyle="light-content" />
 
-          <Text style={s.label}>M-PESA PHONE NUMBER</Text>
-          <TextInput
-            value={phone}
-            onChangeText={setPhone}
-            keyboardType="phone-pad"
-            placeholder="07XXXXXXXX or 2547XXXXXXXX"
-            placeholderTextColor="#666870"
-            style={s.input}
-          />
-
-          <TouchableOpacity
-            style={[s.submit, (submitting || loading || available <= 0) && { opacity: 0.5 }]}
-            onPress={submit}
-            disabled={submitting || loading || available <= 0}
-          >
-            {submitting ? <ActivityIndicator color="#17100A" /> : (
-              <>
-                <Text style={s.submitText}>Submit withdrawal request</Text>
-                <Feather name="arrow-up-right" size={18} color="#17100A" />
-              </>
-            )}
-          </TouchableOpacity>
-          <Text style={s.disclaimer}>
-            Requests are reviewed by EntStream administrators. Submitting a request does not send an instant payment.
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color={ORANGE} />
+          <Text style={styles.loadingText}>
+            Loading your earnings...
           </Text>
         </View>
+      </SafeAreaView>
+    );
+  }
 
-        <View style={s.historyHeader}>
-          <Text style={s.section}>WITHDRAWAL HISTORY</Text>
-          <TouchableOpacity onPress={load}><Feather name="refresh-cw" size={16} color={C.orange} /></TouchableOpacity>
+  return (
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <StatusBar barStyle="light-content" />
+
+      <KeyboardAvoidingView
+        style={styles.keyboardView}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <View style={styles.header}>
+          <Pressable
+            onPress={() => router.back()}
+            style={styles.backButton}
+            hitSlop={10}
+          >
+            <Feather
+              name="arrow-left"
+              size={21}
+              color="#FFFFFF"
+            />
+          </Pressable>
+
+          <View style={styles.headerTitleContainer}>
+            <Text style={styles.headerTitle}>
+              Withdraw earnings
+            </Text>
+            <Text style={styles.headerSubtitle}>
+              Get paid for your live sessions
+            </Text>
+          </View>
+
+          <Pressable
+            onPress={onRefresh}
+            style={styles.refreshButton}
+            hitSlop={10}
+          >
+            <Feather
+              name="refresh-cw"
+              size={18}
+              color={ORANGE}
+            />
+          </Pressable>
         </View>
 
-        {loading ? <ActivityIndicator color={C.orange} style={{ margin: 20 }} /> : null}
-        {!!error && <Text style={s.error}>{error}</Text>}
-        {!loading && requests.length === 0 && (
-          <Text style={s.empty}>Your withdrawal requests will appear here.</Text>
-        )}
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.scrollContent}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={ORANGE}
+              colors={[ORANGE]}
+            />
+          }
+        >
+          {/* Available earnings */}
+          <View style={styles.balanceCard}>
+            <View style={styles.balanceCardTop}>
+              <View style={styles.balanceLabelRow}>
+                <View style={styles.balanceIcon}>
+                  <Feather
+                    name="trending-up"
+                    size={17}
+                    color={ORANGE}
+                  />
+                </View>
 
-        {requests.map((item) => (
-          <View key={item.id} style={s.request}>
-            <View style={{ flex: 1 }}>
-              <Text style={s.requestAmount}>{money(Number(item.amount))}</Text>
-              <Text style={s.requestDate}>{new Date(item.requested_at).toLocaleString()}</Text>
-              {!!item.admin_note && <Text style={s.note}>{item.admin_note}</Text>}
+                <Text style={styles.balanceLabel}>
+                  AVAILABLE EARNINGS
+                </Text>
+              </View>
+
+              <View style={styles.availableBadge}>
+                <View style={styles.availableDot} />
+                <Text style={styles.availableText}>
+                  Available
+                </Text>
+              </View>
             </View>
-            <View style={[
-              s.status,
-              item.status === "paid" ? s.paid : item.status === "rejected" ? s.rejected : s.pending,
-            ]}>
-              <Text style={s.statusText}>{item.status.toUpperCase()}</Text>
+
+            <Text style={styles.balanceAmount}>
+              {formatKES(balance)}
+            </Text>
+
+            <Text style={styles.balanceDescription}>
+              Your creator earnings available for withdrawal
+            </Text>
+
+            <View style={styles.balanceDivider} />
+
+            <View style={styles.balanceFooter}>
+              <View>
+                <Text style={styles.smallLabel}>
+                  Minimum withdrawal
+                </Text>
+                <Text style={styles.smallValue}>
+                  KSh 100.00
+                </Text>
+              </View>
+
+              <View style={styles.balanceFooterRight}>
+                <Text style={styles.smallLabel}>
+                  Payout method
+                </Text>
+                <Text style={styles.smallValue}>
+                  M-Pesa
+                </Text>
+              </View>
             </View>
           </View>
-        ))}
-      </ScrollView>
+
+          {/* Withdrawal form */}
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>
+              Request a withdrawal
+            </Text>
+            <Text style={styles.sectionSubtitle}>
+              Enter your payout details below
+            </Text>
+          </View>
+
+          <View style={styles.formCard}>
+            <Text style={styles.inputLabel}>
+              Withdrawal amount
+            </Text>
+
+            <View style={styles.amountInputContainer}>
+              <Text style={styles.currencyPrefix}>KSh</Text>
+
+              <TextInput
+                value={amount}
+                onChangeText={setAmount}
+                placeholder="0.00"
+                placeholderTextColor="#666666"
+                keyboardType="decimal-pad"
+                style={styles.amountInput}
+                editable={!submitting}
+              />
+            </View>
+
+            <Text style={styles.helperText}>
+              Minimum KSh 100 · Maximum {formatKES(balance)}
+            </Text>
+
+            <View style={styles.quickAmounts}>
+              {[100, 500, 1000].map(value => (
+                <Pressable
+                  key={value}
+                  onPress={() => setAmount(String(value))}
+                  disabled={submitting || balance < value}
+                  style={[
+                    styles.quickAmount,
+                    balance < value && styles.quickAmountDisabled,
+                    amount === String(value) &&
+                      styles.quickAmountSelected,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.quickAmountText,
+                      amount === String(value) &&
+                        styles.quickAmountTextSelected,
+                    ]}
+                  >
+                    {value.toLocaleString('en-KE')}
+                  </Text>
+                </Pressable>
+              ))}
+              <Pressable
+                onPress={() => setAmount(balance.toFixed(2))}
+                disabled={submitting || balance < MIN_WITHDRAWAL}
+                style={styles.maxButton}
+              >
+                <Text style={styles.maxButtonText}>
+                  MAX
+                </Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.inputDivider} />
+
+            <Text style={styles.inputLabel}>
+              M-Pesa phone number
+            </Text>
+
+            <View style={styles.phoneInputContainer}>
+              <View style={styles.mpesaPrefix}>
+                <Feather
+                  name="smartphone"
+                  size={17}
+                  color={ORANGE}
+                />
+                <Text style={styles.mpesaPrefixText}>
+                  KE
+                </Text>
+              </View>
+
+              <TextInput
+                value={phone}
+                onChangeText={setPhone}
+                placeholder="0712 345 678"
+                placeholderTextColor="#666666"
+                keyboardType="phone-pad"
+                style={styles.phoneInput}
+                editable={!submitting}
+                maxLength={15}
+              />
+            </View>
+
+            <Text style={styles.helperText}>
+              Enter the Kenyan M-Pesa number where you want to receive payment.
+            </Text>
+
+            <Pressable
+              onPress={handleWithdraw}
+              disabled={
+                submitting ||
+                balance < MIN_WITHDRAWAL
+              }
+              style={({ pressed }) => [
+                styles.withdrawButton,
+                (submitting || balance < MIN_WITHDRAWAL) &&
+                  styles.withdrawButtonDisabled,
+                pressed &&
+                  !submitting &&
+                  balance >= MIN_WITHDRAWAL &&
+                  styles.withdrawButtonPressed,
+              ]}
+            >
+              {submitting ? (
+                <ActivityIndicator
+                  size="small"
+                  color="#111111"
+                />
+              ) : (
+                <>
+                  <Feather
+                    name="arrow-up-right"
+                    size={19}
+                    color="#111111"
+                  />
+                  <Text style={styles.withdrawButtonText}>
+                    Request withdrawal
+                  </Text>
+                </>
+              )}
+            </Pressable>
+
+            {balance < MIN_WITHDRAWAL && (
+              <View style={styles.minimumNotice}>
+                <Feather
+                  name="info"
+                  size={15}
+                  color={ORANGE_LIGHT}
+                />
+                <Text style={styles.minimumNoticeText}>
+                  You need at least KSh 100 in creator earnings before you can withdraw.
+                </Text>
+              </View>
+            )}
+          </View>
+
+          {/* Payout information */}
+          <View style={styles.infoCard}>
+            <View style={styles.infoIcon}>
+              <Feather
+                name="shield"
+                size={18}
+                color={ORANGE}
+              />
+            </View>
+
+            <View style={styles.infoContent}>
+              <Text style={styles.infoTitle}>
+                Withdrawal information
+              </Text>
+
+              <Text style={styles.infoText}>
+                Your request will be recorded and reviewed. Once approved and paid, its status will change to Paid.
+              </Text>
+
+              <Text style={styles.infoText}>
+                Rejected withdrawal requests are refunded to your creator earnings balance.
+              </Text>
+            </View>
+          </View>
+
+          {/* History */}
+          <View style={styles.historySection}>
+            <View style={styles.historyHeading}>
+              <View>
+                <Text style={styles.sectionTitle}>
+                  Withdrawal history
+                </Text>
+                <Text style={styles.sectionSubtitle}>
+                  Your recent payout requests
+                </Text>
+              </View>
+
+              <View style={styles.historyCount}>
+                <Text style={styles.historyCountText}>
+                  {withdrawals.length}
+                </Text>
+              </View>
+            </View>
+
+            {withdrawals.length === 0 ? (
+              <View style={styles.emptyState}>
+                <View style={styles.emptyIcon}>
+                  <Feather
+                    name="inbox"
+                    size={24}
+                    color={MUTED}
+                  />
+                </View>
+
+                <Text style={styles.emptyTitle}>
+                  No withdrawals yet
+                </Text>
+
+                <Text style={styles.emptyText}>
+                  Your withdrawal requests will appear here.
+                </Text>
+              </View>
+            ) : (
+              withdrawals.map(renderWithdrawal)
+            )}
+          </View>
+
+          <View style={styles.bottomSpace} />
+        </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
-const s = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: C.bg },
-  content: { padding: 20, paddingBottom: 45 },
-  back: { flexDirection: "row", alignItems: "center", gap: 9, marginBottom: 26 },
-  backText: { color: C.text, fontSize: 13, fontWeight: "700" },
-  eyebrow: { color: C.orange, fontSize: 10, fontWeight: "900", letterSpacing: 1.7 },
-  heading: { color: C.text, fontSize: 29, fontWeight: "900", marginTop: 7 },
-  subtitle: { color: C.muted, fontSize: 13, marginTop: 6, marginBottom: 22 },
-  balanceCard: { backgroundColor: "#1B140F", borderWidth: 1, borderColor: "#57371F", borderRadius: 19, padding: 20, marginBottom: 27 },
-  balanceLabel: { color: "#C7A17D", fontSize: 10, fontWeight: "900", letterSpacing: 1.3 },
-  balance: { color: C.text, fontSize: 32, fontWeight: "900", marginTop: 8, marginBottom: 18 },
-  balanceDivider: { height: 1, backgroundColor: "#49301E", marginBottom: 12 },
-  balanceRow: { flexDirection: "row", justifyContent: "space-between", marginTop: 7 },
-  balanceSmall: { color: "#C5B6A8", fontSize: 12 },
-  section: { color: C.muted, fontSize: 10, fontWeight: "900", letterSpacing: 1.4, marginBottom: 12 },
-  card: { backgroundColor: C.panel, borderWidth: 1, borderColor: C.border, borderRadius: 17, padding: 16, marginBottom: 27 },
-  label: { color: C.muted, fontSize: 10, fontWeight: "800", marginTop: 12, marginBottom: 9 },
-  method: { flexDirection: "row", alignItems: "center", gap: 10, padding: 13, backgroundColor: C.bg, borderRadius: 12 },
-  methodText: { color: C.text, fontSize: 14, fontWeight: "800", flex: 1 },
-  methodTag: { color: C.orange, fontSize: 9, fontWeight: "900" },
-  input: { backgroundColor: C.bg, borderWidth: 1, borderColor: C.border, color: C.text, borderRadius: 12, paddingHorizontal: 13, paddingVertical: 13, fontSize: 14 },
-  submit: { backgroundColor: C.orange, minHeight: 49, borderRadius: 13, marginTop: 20, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 },
-  submitText: { color: "#17100A", fontSize: 13, fontWeight: "900" },
-  disclaimer: { color: C.muted, fontSize: 10, lineHeight: 16, marginTop: 12 },
-  historyHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  request: { flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: C.panel, borderWidth: 1, borderColor: C.border, borderRadius: 14, padding: 14, marginBottom: 9 },
-  requestAmount: { color: C.text, fontSize: 15, fontWeight: "900" },
-  requestDate: { color: C.muted, fontSize: 10, marginTop: 5 },
-  note: { color: C.muted, fontSize: 10, marginTop: 5 },
-  status: { borderRadius: 20, paddingHorizontal: 9, paddingVertical: 6 },
-  paid: { backgroundColor: "#10251D" },
-  rejected: { backgroundColor: "#2B1714" },
-  pending: { backgroundColor: "#2B2115" },
-  statusText: { color: C.text, fontSize: 9, fontWeight: "900" },
-  empty: { color: C.muted, fontSize: 12, paddingVertical: 18 },
-  error: { color: C.red, fontSize: 12, marginBottom: 12 },
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#08090B',
+  },
+
+  keyboardView: {
+    flex: 1,
+  },
+
+  loadingContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  loadingText: {
+    color: '#999999',
+    fontSize: 13,
+    marginTop: 14,
+  },
+
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: 15,
+    borderBottomWidth: 1,
+    borderBottomColor: '#1B1B1B',
+  },
+
+  backButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 13,
+    backgroundColor: SURFACE,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  headerTitleContainer: {
+    flex: 1,
+    marginLeft: 12,
+  },
+
+  headerTitle: {
+    color: '#FFFFFF',
+    fontSize: 17,
+    fontWeight: '800',
+  },
+
+  headerSubtitle: {
+    color: MUTED,
+    fontSize: 11,
+    marginTop: 3,
+  },
+
+  refreshButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 13,
+    backgroundColor: '#21170F',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  scrollContent: {
+    padding: SPACING.lg,
+    paddingBottom: 30,
+  },
+
+  balanceCard: {
+    backgroundColor: '#17130F',
+    borderWidth: 1,
+    borderColor: '#49301D',
+    borderRadius: 20,
+    padding: 19,
+    marginBottom: 27,
+  },
+
+  balanceCardTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+
+  balanceLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+
+  balanceIcon: {
+    width: 31,
+    height: 31,
+    borderRadius: 10,
+    backgroundColor: '#302014',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 9,
+  },
+
+  balanceLabel: {
+    color: '#C6B8AA',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1,
+  },
+
+  availableBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#183024',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 20,
+  },
+
+  availableDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#36C98F',
+    marginRight: 6,
+  },
+
+  availableText: {
+    color: '#55D9A1',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+
+  balanceAmount: {
+    color: '#FFFFFF',
+    fontSize: 34,
+    fontWeight: '900',
+    letterSpacing: -1,
+    marginTop: 19,
+  },
+
+  balanceDescription: {
+    color: '#99918A',
+    fontSize: 11,
+    marginTop: 5,
+  },
+
+  balanceDivider: {
+    height: 1,
+    backgroundColor: '#3A2A1D',
+    marginVertical: 19,
+  },
+
+  balanceFooter: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+
+  balanceFooterRight: {
+    alignItems: 'flex-end',
+  },
+
+  smallLabel: {
+    color: '#92877E',
+    fontSize: 10,
+  },
+
+  smallValue: {
+    color: ORANGE_LIGHT,
+    fontSize: 13,
+    fontWeight: '800',
+    marginTop: 5,
+  },
+
+  sectionHeader: {
+    marginBottom: 13,
+  },
+
+  sectionTitle: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '800',
+  },
+
+  sectionSubtitle: {
+    color: MUTED,
+    fontSize: 11,
+    marginTop: 4,
+  },
+
+  formCard: {
+    backgroundColor: SURFACE,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#252525',
+    padding: 16,
+  },
+
+  inputLabel: {
+    color: '#E8E8E8',
+    fontSize: 12,
+    fontWeight: '700',
+    marginBottom: 10,
+  },
+
+  amountInputContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#0C0C0C',
+    borderWidth: 1,
+    borderColor: '#303030',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    height: 56,
+  },
+
+  currencyPrefix: {
+    color: ORANGE,
+    fontSize: 16,
+    fontWeight: '800',
+    marginRight: 10,
+  },
+
+  amountInput: {
+    flex: 1,
+    color: '#FFFFFF',
+    fontSize: 21,
+    fontWeight: '800',
+    paddingVertical: 0,
+  },
+
+  helperText: {
+    color: MUTED,
+    fontSize: 10,
+    marginTop: 8,
+    lineHeight: 15,
+  },
+
+  quickAmounts: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 14,
+    gap: 8,
+  },
+
+  quickAmount: {
+    flex: 1,
+    height: 35,
+    borderRadius: 9,
+    backgroundColor: SURFACE_LIGHT,
+    borderWidth: 1,
+    borderColor: '#303030',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  quickAmountDisabled: {
+    opacity: 0.35,
+  },
+
+  quickAmountSelected: {
+    backgroundColor: '#392415',
+    borderColor: ORANGE,
+  },
+
+  quickAmountText: {
+    color: '#BBBBBB',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+
+  quickAmountTextSelected: {
+    color: ORANGE_LIGHT,
+  },
+
+  maxButton: {
+    height: 35,
+    paddingHorizontal: 13,
+    borderRadius: 9,
+    backgroundColor: '#2A1B10',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  maxButtonText: {
+    color: ORANGE_LIGHT,
+    fontSize: 10,
+    fontWeight: '900',
+  },
+
+  inputDivider: {
+    height: 1,
+    backgroundColor: '#292929',
+    marginVertical: 19,
+  },
+
+  phoneInputContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#0C0C0C',
+    borderWidth: 1,
+    borderColor: '#303030',
+    borderRadius: 12,
+    height: 53,
+    paddingHorizontal: 12,
+  },
+
+  mpesaPrefix: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingRight: 13,
+    borderRightWidth: 1,
+    borderRightColor: '#333333',
+  },
+
+  mpesaPrefixText: {
+    color: '#BBBBBB',
+    fontSize: 11,
+    fontWeight: '800',
+    marginLeft: 7,
+  },
+
+  phoneInput: {
+    flex: 1,
+    color: '#FFFFFF',
+    fontSize: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 0,
+  },
+
+  withdrawButton: {
+    height: 53,
+    borderRadius: 13,
+    backgroundColor: ORANGE,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 22,
+    gap: 9,
+  },
+
+  withdrawButtonDisabled: {
+    opacity: 0.4,
+  },
+
+  withdrawButtonPressed: {
+    backgroundColor: ORANGE_LIGHT,
+  },
+
+  withdrawButtonText: {
+    color: '#17110B',
+    fontSize: 13,
+    fontWeight: '900',
+  },
+
+  minimumNotice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginTop: 13,
+    gap: 8,
+  },
+
+  minimumNoticeText: {
+    flex: 1,
+    color: ORANGE_LIGHT,
+    fontSize: 10,
+    lineHeight: 15,
+  },
+
+  infoCard: {
+    flexDirection: 'row',
+    backgroundColor: '#17130F',
+    borderWidth: 1,
+    borderColor: '#3B2A1C',
+    borderRadius: 15,
+    padding: 14,
+    marginTop: 16,
+  },
+
+  infoIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#302014',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 11,
+  },
+
+  infoContent: {
+    flex: 1,
+  },
+
+  infoTitle: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+    marginBottom: 7,
+  },
+
+  infoText: {
+    color: '#A69A8F',
+    fontSize: 10,
+    lineHeight: 16,
+    marginBottom: 5,
+  },
+
+  historySection: {
+    marginTop: 29,
+  },
+
+  historyHeading: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+
+  historyCount: {
+    minWidth: 29,
+    height: 29,
+    paddingHorizontal: 8,
+    borderRadius: 10,
+    backgroundColor: '#26190F',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  historyCountText: {
+    color: ORANGE_LIGHT,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+
+  historyCard: {
+    backgroundColor: SURFACE,
+    borderWidth: 1,
+    borderColor: '#252525',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 10,
+  },
+
+  historyTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+
+  historyIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: '#2B1D12',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 11,
+  },
+
+  historyDetails: {
+    flex: 1,
+  },
+
+  historyAmount: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+
+  historyPhone: {
+    color: MUTED,
+    fontSize: 10,
+    marginTop: 4,
+  },
+
+  statusBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 20,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+  },
+
+  statusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    marginRight: 5,
+  },
+
+  statusText: {
+    fontSize: 9,
+    fontWeight: '900',
+  },
+
+  historyDivider: {
+    height: 1,
+    backgroundColor: '#292929',
+    marginVertical: 12,
+  },
+
+  historyBottom: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 5,
+  },
+
+  historyDate: {
+    color: MUTED,
+    fontSize: 10,
+  },
+
+  referenceText: {
+    color: '#55D9A1',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+
+  rejectionNote: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 7,
+    marginTop: 12,
+    padding: 10,
+    backgroundColor: '#301818',
+    borderRadius: 9,
+  },
+
+  rejectionText: {
+    flex: 1,
+    color: '#FF9999',
+    fontSize: 10,
+    lineHeight: 15,
+  },
+
+  emptyState: {
+    backgroundColor: SURFACE,
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: '#252525',
+    padding: 25,
+    alignItems: 'center',
+  },
+
+  emptyIcon: {
+    width: 52,
+    height: 52,
+    borderRadius: 17,
+    backgroundColor: SURFACE_LIGHT,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+
+  emptyTitle: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+
+  emptyText: {
+    color: MUTED,
+    fontSize: 11,
+    textAlign: 'center',
+    marginTop: 6,
+  },
+
+  bottomSpace: {
+    height: 35,
+  },
 });

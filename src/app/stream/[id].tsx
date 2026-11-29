@@ -1,4 +1,5 @@
-﻿import React, { useCallback, useEffect, useRef, useState } from "react";
+﻿
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -50,11 +51,19 @@ type ChatMessage = {
   mine?: boolean;
 };
 
+type ViewerCredentials = {
+  token: string;
+  serverUrl: string;
+  usageId: string;
+};
+
 function ViewerRoom({
   title,
+  usageId,
   onLeave,
 }: {
   title: string;
+  usageId: string;
   onLeave: () => void;
 }) {
   const room = useRoomContext();
@@ -78,10 +87,12 @@ function ViewerRoom({
   const [liked, setLiked] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
 
   const opacity = useRef(new Animated.Value(1)).current;
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const listRef = useRef<FlatList<ChatMessage>>(null);
+  const disconnecting = useRef(false);
 
   const creatorTrack = tracks.find(
     (track) => !track.participant.isLocal && track.publication?.track
@@ -90,6 +101,125 @@ function ViewerRoom({
   const viewerCount = Math.max(0, participants.length - 1);
   const creator = participants.find((participant) => !participant.isLocal);
   const creatorName = creator?.name || creator?.identity || "Live creator";
+
+  /*
+   * Shared-minute billing.
+   *
+   * The server calculates elapsed time and performs all deductions.
+   * This screen only requests settlement every 15 seconds and displays
+   * the remaining balance returned by the server.
+   *
+   * Billing starts from the connected LiveKit room, not from rendering
+   * this screen or requesting the access token.
+   */
+  useEffect(() => {
+    let mounted = true;
+    let connected = false;
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let requestInProgress = false;
+
+    const stopHeartbeat = () => {
+      connected = false;
+
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    };
+
+    const checkMinutes = async () => {
+      if (
+        !mounted ||
+        !connected ||
+        disconnecting.current ||
+        requestInProgress
+      ) {
+        return;
+      }
+
+      requestInProgress = true;
+
+      try {
+        const { data, error } = await supabase.functions.invoke(
+          "livekit-minute-heartbeat",
+          {
+            body: { usageId },
+          }
+        );
+
+        if (error) {
+          // A temporary network failure should not cause a false disconnect.
+          // The next heartbeat will retry the server request.
+          console.warn("Minute heartbeat failed:", error.message);
+          return;
+        }
+
+        if (!mounted || !data) return;
+
+        const seconds = Number(data.remainingSeconds);
+
+        if (Number.isFinite(seconds) && seconds >= 0) {
+          setRemainingSeconds(seconds);
+        }
+
+        if (data.shouldDisconnect === true || data.exhausted === true) {
+          disconnecting.current = true;
+          stopHeartbeat();
+
+          Alert.alert(
+            "Your minutes have run out",
+            "Your viewing session has ended. Add more minutes to continue watching live streams.",
+            [
+              {
+                text: "OK",
+                onPress: onLeave,
+              },
+            ],
+            { cancelable: false }
+          );
+        }
+      } catch (error: any) {
+        console.warn(
+          "Minute heartbeat error:",
+          error?.message || "Unknown error"
+        );
+      } finally {
+        requestInProgress = false;
+      }
+    };
+
+    const startHeartbeat = () => {
+      if (!mounted || connected || disconnecting.current) return;
+
+      connected = true;
+
+      // Settle once immediately after connecting, then every 15 seconds.
+      void checkMinutes();
+
+      heartbeatTimer = setInterval(() => {
+        void checkMinutes();
+      }, 15000);
+    };
+
+    const handleDisconnected = () => {
+      stopHeartbeat();
+    };
+
+    room.on(RoomEvent.Connected, startHeartbeat);
+    room.on(RoomEvent.Disconnected, handleDisconnected);
+
+    // Handles the case where the room connected before this effect ran.
+    if (room.state === "connected") {
+      startHeartbeat();
+    }
+
+    return () => {
+      mounted = false;
+      stopHeartbeat();
+      room.off(RoomEvent.Connected, startHeartbeat);
+      room.off(RoomEvent.Disconnected, handleDisconnected);
+    };
+  }, [room, usageId, onLeave]);
 
   const showControls = useCallback(() => {
     setControlsVisible(true);
@@ -130,6 +260,7 @@ function ViewerRoom({
     const keyboardShow = Keyboard.addListener("keyboardDidShow", () => {
       setKeyboardOpen(true);
       showControls();
+
       if (hideTimer.current) clearTimeout(hideTimer.current);
     });
 
@@ -178,7 +309,9 @@ function ViewerRoom({
 
   useEffect(() => {
     if (messages.length) {
-      requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
+      requestAnimationFrame(() =>
+        listRef.current?.scrollToEnd({ animated: true })
+      );
     }
   }, [messages.length]);
 
@@ -211,7 +344,10 @@ function ViewerRoom({
       setMessage("");
       reveal();
     } catch {
-      Alert.alert("Message not sent", "Please check your connection and try again.");
+      Alert.alert(
+        "Message not sent",
+        "Please check your connection and try again."
+      );
     } finally {
       setSending(false);
     }
@@ -236,9 +372,19 @@ function ViewerRoom({
     </View>
   );
 
+  const displayedMinutes =
+    remainingSeconds === null
+      ? "..."
+      : `${Math.ceil(remainingSeconds / 60)} min`;
+
   return (
     <View style={[styles.screen, { width: winW, height: winH }]}>
-      <StatusBar hidden={false} translucent={true} backgroundColor="transparent" barStyle="light-content" />
+      <StatusBar
+        hidden={false}
+        translucent={true}
+        backgroundColor="transparent"
+        barStyle="light-content"
+      />
 
       <Pressable style={StyleSheet.absoluteFill} onPress={reveal}>
         {creatorTrack ? (
@@ -255,7 +401,6 @@ function ViewerRoom({
             <Text style={styles.waitingText}>
               Waiting for the creator's camera...
             </Text>
-            <Text style={styles.waitingText}>build v5</Text>
           </View>
         )}
 
@@ -276,11 +421,8 @@ function ViewerRoom({
         pointerEvents={controlsVisible ? "box-none" : "none"}
         style={[styles.overlay, { opacity, width: winW, height: winH }]}
       >
-        {/* TOP BAR - pinned to the top */}
         <View style={[styles.topBar, { top: insets.top + 10 }]}>
           <Pressable style={styles.creatorInfo} onPress={reveal}>
-
-
             <View style={styles.creatorTextWrap}>
               <Text style={styles.creatorName} numberOfLines={1}>
                 {creatorName}
@@ -314,9 +456,7 @@ function ViewerRoom({
           </View>
         </View>
 
-        {/* RIGHT ACTION RAIL - pinned to the right, above the bottom */}
         <View style={[styles.rightControls, { bottom: safeBottom + 24 }]}>
-          
           <Pressable
             style={styles.tipFloatingButton}
             onPress={() => {
@@ -328,7 +468,8 @@ function ViewerRoom({
             <Feather name="gift" size={25} color="#65D99A" />
             <Text style={styles.tipFloatingLabel}>Tip</Text>
           </Pressable>
-<Pressable
+
+          <Pressable
             style={styles.actionButton}
             onPress={() => setLiked((value) => !value)}
           >
@@ -370,11 +511,17 @@ function ViewerRoom({
           </Pressable>
         </View>
 
-        {/* BOTTOM AREA - pinned to the bottom */}
         <View style={[styles.bottomArea, { bottom: safeBottom + 14 }]}>
-          <View style={styles.onAirPill}>
-            <View style={styles.onAirDot} />
-            <Text style={styles.onAirText}>You're watching live</Text>
+          <View style={styles.statusPills}>
+            <View style={styles.onAirPill}>
+              <View style={styles.onAirDot} />
+              <Text style={styles.onAirText}>You're watching live</Text>
+            </View>
+
+            <View style={styles.minutePill}>
+              <Feather name="clock" size={12} color={C.gold} />
+              <Text style={styles.minutePillText}>{displayedMinutes}</Text>
+            </View>
           </View>
 
           <View style={styles.chatPreviewHeader}>
@@ -430,6 +577,7 @@ function ViewerRoom({
         </View>
       </Animated.View>
 
+      {/* CHAT */}
       <Modal
         visible={chatOpen}
         transparent
@@ -525,6 +673,7 @@ function ViewerRoom({
         </KeyboardAvoidingView>
       </Modal>
 
+      {/* VIEWERS */}
       <Modal
         visible={viewersOpen}
         transparent
@@ -589,7 +738,8 @@ function ViewerRoom({
         </Pressable>
       </Modal>
 
-            <Modal
+      {/* TIPS - SEPARATE FROM MINUTE BILLING */}
+      <Modal
         visible={tipOpen}
         transparent
         animationType="slide"
@@ -606,7 +756,8 @@ function ViewerRoom({
               styles.tipSheet,
               {
                 paddingBottom:
-                  Math.max(insets.bottom, Platform.OS === "android" ? 32 : 0) + 18,
+                  Math.max(insets.bottom, Platform.OS === "android" ? 32 : 0) +
+                  18,
               },
             ]}
           >
@@ -686,14 +837,18 @@ function ViewerRoom({
               <View style={styles.tipSplitDivider} />
 
               <View style={styles.tipSplitRow}>
-                <Text style={styles.tipSplitLabel}>Creator receives (80%)</Text>
+                <Text style={styles.tipSplitLabel}>
+                  Creator receives (80%)
+                </Text>
                 <Text style={styles.tipCreatorValue}>
                   KSh {Math.round(tipAmount * 0.8).toLocaleString("en-KE")}
                 </Text>
               </View>
 
               <View style={styles.tipSplitRow}>
-                <Text style={styles.tipSplitLabel}>Platform commission (20%)</Text>
+                <Text style={styles.tipSplitLabel}>
+                  Platform commission (20%)
+                </Text>
                 <Text style={styles.tipSplitValue}>
                   KSh {Math.round(tipAmount * 0.2).toLocaleString("en-KE")}
                 </Text>
@@ -716,7 +871,9 @@ function ViewerRoom({
           </View>
         </View>
       </Modal>
-<Modal
+
+      {/* MORE */}
+      <Modal
         visible={moreOpen}
         transparent
         animationType="fade"
@@ -727,7 +884,8 @@ function ViewerRoom({
             styles.moreModal,
             {
               paddingBottom:
-                Math.max(insets.bottom, Platform.OS === "android" ? 32 : 0) + 12,
+                Math.max(insets.bottom, Platform.OS === "android" ? 32 : 0) +
+                12,
             },
           ]}
           onPress={() => setMoreOpen(false)}
@@ -790,10 +948,9 @@ export default function StreamScreen() {
   const [loading, setLoading] = useState(true);
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState("");
-  const [credentials, setCredentials] = useState<{
-    token: string;
-    serverUrl: string;
-  } | null>(null);
+  const [credentials, setCredentials] = useState<ViewerCredentials | null>(
+    null
+  );
   const [streamTitle, setStreamTitle] = useState("Live on EntStream");
 
   useEffect(() => {
@@ -817,8 +974,11 @@ export default function StreamScreen() {
           .maybeSingle();
 
         if (sessionError) throw sessionError;
+
         if (!liveSession) {
-          throw new Error("This live stream has ended or is no longer available.");
+          throw new Error(
+            "This live stream has ended or is no longer available."
+          );
         }
 
         if (active) {
@@ -835,14 +995,24 @@ export default function StreamScreen() {
 
         if (tokenError) throw tokenError;
 
-        if (!data?.token || !data?.serverUrl) {
-          throw new Error(data?.error || "Could not connect to this live stream.");
+        if (!data?.token || !data?.serverUrl || !data?.usageId) {
+          if (data?.code === "INSUFFICIENT_MINUTES") {
+            throw new Error(
+              "You do not have enough minutes to watch this live stream. Add minutes to your wallet and try again."
+            );
+          }
+
+          throw new Error(
+            data?.error ||
+              "Could not connect to this live stream. The minute session could not be started."
+          );
         }
 
         if (active) {
           setCredentials({
             token: data.token,
             serverUrl: data.serverUrl,
+            usageId: data.usageId,
           });
           setError("");
         }
@@ -860,7 +1030,7 @@ export default function StreamScreen() {
       }
     };
 
-    joinStream();
+    void joinStream();
 
     return () => {
       active = false;
@@ -874,7 +1044,12 @@ export default function StreamScreen() {
   if (loading || joining) {
     return (
       <View style={styles.loadingScreen}>
-        <StatusBar hidden={false} translucent={true} backgroundColor="transparent" barStyle="light-content" />
+        <StatusBar
+          hidden={false}
+          translucent={true}
+          backgroundColor="transparent"
+          barStyle="light-content"
+        />
         <ActivityIndicator size="large" color={C.orange} />
         <Text style={styles.loadingTitle}>Joining live stream</Text>
         <Text style={styles.loadingSubtitle}>
@@ -887,7 +1062,12 @@ export default function StreamScreen() {
   if (error || !credentials) {
     return (
       <View style={styles.errorScreen}>
-        <StatusBar hidden={false} translucent={true} backgroundColor="transparent" barStyle="light-content" />
+        <StatusBar
+          hidden={false}
+          translucent={true}
+          backgroundColor="transparent"
+          barStyle="light-content"
+        />
         <View style={styles.errorIcon}>
           <Feather name="radio" size={30} color={C.orange} />
         </View>
@@ -915,7 +1095,11 @@ export default function StreamScreen() {
           setError(err?.message || "The live connection was interrupted.");
         }}
       >
-        <ViewerRoom title={streamTitle} onLeave={leaveStream} />
+        <ViewerRoom
+          title={streamTitle}
+          usageId={credentials.usageId}
+          onLeave={leaveStream}
+        />
       </LiveKitRoom>
     </View>
   );
@@ -971,7 +1155,6 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
 
-  /* TOP BAR */
   topBar: {
     position: "absolute",
     left: 0,
@@ -988,22 +1171,6 @@ const styles = StyleSheet.create({
     minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
-  },
-  creatorAvatar: {
-    width: 39,
-    height: 39,
-    borderRadius: 14,
-    backgroundColor: "rgba(255,134,31,0.22)",
-    borderWidth: 1,
-    borderColor: "rgba(255,180,84,0.38)",
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 9,
-  },
-  creatorInitial: {
-    color: C.gold,
-    fontSize: 16,
-    fontWeight: "900",
   },
   creatorTextWrap: {
     flex: 1,
@@ -1076,7 +1243,6 @@ const styles = StyleSheet.create({
     borderColor: "rgba(255,255,255,0.15)",
   },
 
-  /* RIGHT ACTION RAIL */
   rightControls: {
     position: "absolute",
     right: 10,
@@ -1100,7 +1266,6 @@ const styles = StyleSheet.create({
     textShadowRadius: 5,
   },
 
-  /* BOTTOM AREA */
   bottomArea: {
     position: "absolute",
     left: 0,
@@ -1108,6 +1273,13 @@ const styles = StyleSheet.create({
     paddingLeft: 14,
     paddingRight: 76,
     zIndex: 25,
+  },
+  statusPills: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 8,
+    marginBottom: 10,
   },
   onAirPill: {
     alignSelf: "flex-start",
@@ -1120,7 +1292,6 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.54)",
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.12)",
-    marginBottom: 10,
   },
   onAirDot: {
     width: 6,
@@ -1132,6 +1303,23 @@ const styles = StyleSheet.create({
     color: C.white,
     fontSize: 10,
     fontWeight: "700",
+  },
+  minutePill: {
+    alignSelf: "flex-start",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 20,
+    backgroundColor: "rgba(0,0,0,0.66)",
+    borderWidth: 1,
+    borderColor: "rgba(255,180,84,0.38)",
+  },
+  minutePillText: {
+    color: C.gold,
+    fontSize: 10,
+    fontWeight: "900",
   },
   chatPreviewHeader: {
     flexDirection: "row",
@@ -1226,7 +1414,6 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(255,134,31,0.16)",
   },
 
-  /* MODALS */
   modalRoot: {
     flex: 1,
     justifyContent: "flex-end",
@@ -1359,7 +1546,8 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "700",
   },
-    tipFloatingButton: {
+
+  tipFloatingButton: {
     width: 54,
     minHeight: 58,
     backgroundColor: "transparent",
@@ -1546,7 +1734,9 @@ const styles = StyleSheet.create({
     color: "#A1A2A8",
     fontSize: 13,
     fontWeight: "800",
-  },moreModal: {
+  },
+
+  moreModal: {
     flex: 1,
     justifyContent: "flex-end",
     backgroundColor: "rgba(0,0,0,0.62)",
@@ -1575,7 +1765,6 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
 
-  /* LOADING / ERROR */
   loadingScreen: {
     flex: 1,
     backgroundColor: C.bg,
@@ -1634,10 +1823,3 @@ const styles = StyleSheet.create({
     fontWeight: "900",
   },
 });
-
-
-
-
-
-
-

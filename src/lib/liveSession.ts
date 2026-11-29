@@ -4,6 +4,7 @@
   sessionId: string;
   roomName: string;
   role: "creator" | "viewer";
+  usageId: string;
 };
 
 let activeSession: LiveSessionCredentials | null = null;

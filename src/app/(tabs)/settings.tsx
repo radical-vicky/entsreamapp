@@ -98,6 +98,8 @@ export default function SettingsScreen() {
 
   const loadAccount = useCallback(async () => {
     try {
+      setLoading(true);
+
       const { data, error } = await supabase.auth.getUser();
 
       if (error) throw error;
@@ -125,7 +127,6 @@ export default function SettingsScreen() {
 
       let userName = metadata.username || "";
 
-      // Use the same avatar fallbacks as the Profile screen.
       let avatar =
         metadata.avatar_url ||
         metadata.picture ||
@@ -133,7 +134,6 @@ export default function SettingsScreen() {
         metadata.photo_url ||
         null;
 
-      // Show the metadata image immediately while the profile loads.
       if (avatar && typeof avatar === "string") {
         setAvatarUrl(avatar);
         setAvatarFailed(false);
@@ -217,6 +217,8 @@ export default function SettingsScreen() {
   };
 
   const signOut = () => {
+    if (signingOut) return;
+
     Alert.alert(
       "Log out",
       "Are you sure you want to log out of EntStream?",
@@ -229,8 +231,6 @@ export default function SettingsScreen() {
           text: "Log out",
           style: "destructive",
           onPress: async () => {
-            if (signingOut) return;
-
             setSigningOut(true);
 
             try {
@@ -258,6 +258,10 @@ export default function SettingsScreen() {
       "EntStream is a live-streaming platform where people connect, broadcast and interact in real time.\n\nVersion 1.0.0"
     );
   };
+
+  const displayUsername = username
+    ? `@${username.replace(/^@+/, "")}`
+    : "";
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
@@ -337,9 +341,9 @@ export default function SettingsScreen() {
                   {fullName}
                 </Text>
 
-                {username ? (
+                {displayUsername ? (
                   <Text style={styles.accountUsername} numberOfLines={1}>
-                    @{username}
+                    {displayUsername}
                   </Text>
                 ) : null}
 
@@ -367,39 +371,36 @@ export default function SettingsScreen() {
             description="Your name, username and profile photo"
             onPress={() => router.push("/edit-profile")}
           />
+
           <SettingRow
-            icon="wallet"
-            title="Wallet"
-            description="Manage your EntStream coins"
+            icon="clock"
+            title="Minute Wallet"
+            description="Manage your shared watching and broadcasting minutes"
             onPress={() => router.push("/wallet")}
           />
+
           <SettingRow
             icon="trending-up"
-            title="Earnings"
-            description="View your creator earnings and rewards"
+            title="Creator Earnings"
+            description="View earnings from paid viewer minutes"
             onPress={() => router.push("/earnings")}
+          />
+
+          <SettingRow
+            icon="download"
+            title="Withdraw Earnings"
+            description="Request a withdrawal of your creator earnings"
+            onPress={() => router.push("/withdraw")}
             last
           />
         </Section>
 
-        <Section title="CREATOR TOOLS">
+        <Section title="LIVE STREAMING">
           <SettingRow
             icon="radio"
             title="Go Live"
-            description="Start a live broadcast"
+            description="Start or continue your live broadcast"
             onPress={() => router.push("/(tabs)/golive")}
-          />
-          <SettingRow
-            icon="shield-check"
-            title="Creator verification"
-            description="Manage your creator verification"
-            onPress={() => router.push("/creator-verification")}
-          />
-          <SettingRow
-            icon="check-circle"
-            title="Age verification"
-            description="Manage your age verification status"
-            onPress={() => router.push("/age-verification")}
             last
           />
         </Section>
@@ -409,7 +410,7 @@ export default function SettingsScreen() {
             icon="bell"
             title="Notifications"
             description="View your notifications and activity"
-            onPress={() => router.push("/notifications")}
+            onPress={() => router.push("/(tabs)/notifications")}
             last
           />
         </Section>
@@ -426,6 +427,7 @@ export default function SettingsScreen() {
               )
             }
           />
+
           <SettingRow
             icon="info"
             title="About EntStream"

@@ -1,3 +1,4 @@
+﻿
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -23,7 +24,7 @@ const C = {
   panel2: "#191C21",
   border: "#282C33",
   orange: "#FF9626",
-  gold: "#F5B94C",
+  orangeLight: "#FFB15C",
   white: "#FFFFFF",
   muted: "#92969F",
   green: "#35C98A",
@@ -55,23 +56,36 @@ type DirectMessage = {
 };
 
 function initials(name: string) {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
-    .join("") || "E";
+  return (
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase())
+      .join("") || "E"
+  );
 }
 
 function formatTime(value: string | null) {
   if (!value) return "";
+
   const date = new Date(value);
+
   if (Number.isNaN(date.getTime())) return "";
+
   const now = new Date();
+
   if (date.toDateString() === now.toDateString()) {
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return date.toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
   }
-  return date.toLocaleDateString([], { day: "numeric", month: "short" });
+
+  return date.toLocaleDateString([], {
+    day: "numeric",
+    month: "short",
+  });
 }
 
 export default function MessagesScreen() {
@@ -88,8 +102,19 @@ export default function MessagesScreen() {
   const [searching, setSearching] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+
   const listRef = useRef<FlatList<DirectMessage>>(null);
   const searchInputRef = useRef<TextInput>(null);
+
+  // Keep the latest conversation and callbacks available to Realtime
+  // without recreating the subscription every time the screen changes.
+  const selectedConversationIdRef = useRef<string | null>(null);
+  const loadInboxRef = useRef<() => Promise<void>>(async () => {});
+  const loadMessagesRef = useRef<
+    (conversationId: string) => Promise<void>
+  >(async () => {});
+
+  selectedConversationIdRef.current = selected?.conversation_id ?? null;
 
   const loadInbox = useCallback(async () => {
     const { data, error: requestError } = await supabase.rpc(
@@ -105,25 +130,41 @@ export default function MessagesScreen() {
     setConversations((data || []) as Conversation[]);
   }, []);
 
-  const loadMessages = useCallback(async (conversationId: string) => {
-    const { data, error: requestError } = await supabase
-      .from("direct_messages")
-      .select("id, conversation_id, sender_id, body, created_at, read_at")
-      .eq("conversation_id", conversationId)
-      .order("created_at", { ascending: true })
-      .limit(200);
+  const loadMessages = useCallback(
+    async (conversationId: string) => {
+      const { data, error: requestError } = await supabase
+        .from("direct_messages")
+        .select("id, conversation_id, sender_id, body, created_at, read_at")
+        .eq("conversation_id", conversationId)
+        .order("created_at", { ascending: true })
+        .limit(200);
 
-    if (requestError) {
-      setError(requestError.message);
-      return;
-    }
+      if (requestError) {
+        setError(requestError.message);
+        return;
+      }
 
-    setMessages((data || []) as DirectMessage[]);
-    await supabase.rpc("mark_direct_messages_read", {
-      target_conversation_id: conversationId,
-    });
-    await loadInbox();
-  }, [loadInbox]);
+      setMessages((data || []) as DirectMessage[]);
+
+      const { error: readError } = await supabase.rpc(
+        "mark_direct_messages_read",
+        {
+          target_conversation_id: conversationId,
+        }
+      );
+
+      if (readError) {
+        console.warn("Unable to mark messages as read:", readError.message);
+      }
+
+      await loadInbox();
+    },
+    [loadInbox]
+  );
+
+  // Update callback refs whenever the callbacks change.
+  loadInboxRef.current = loadInbox;
+  loadMessagesRef.current = loadMessages;
 
   useEffect(() => {
     let active = true;
@@ -140,8 +181,12 @@ export default function MessagesScreen() {
       }
 
       setUserId(data.user.id);
+
       await loadInbox();
-      if (active) setLoading(false);
+
+      if (active) {
+        setLoading(false);
+      }
     };
 
     initialise();
@@ -153,31 +198,70 @@ export default function MessagesScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      if (userId) loadInbox();
+      if (userId) {
+        loadInbox();
+      }
     }, [userId, loadInbox])
   );
 
+  // One inbox subscription per authenticated screen lifecycle.
+  // Its unique topic prevents reuse of an already-subscribed channel.
   useEffect(() => {
     if (!userId) return;
 
+    let active = true;
+
+    const uniqueChannelName =
+      `entstream-inbox-${userId}-${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 8)}`;
+
     const channel = supabase
-      .channel("entstream-inbox-" + userId)
+      .channel(uniqueChannelName)
       .on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "direct_messages" },
+        {
+          event: "*",
+          schema: "public",
+          table: "direct_messages",
+        },
         () => {
-          loadInbox();
-          if (selected?.conversation_id) {
-            loadMessages(selected.conversation_id);
+          if (!active) return;
+
+          void loadInboxRef.current();
+
+          const conversationId = selectedConversationIdRef.current;
+
+          if (conversationId) {
+            void loadMessagesRef.current(conversationId);
           }
         }
       )
-      .subscribe();
+      .subscribe((status, subscriptionError) => {
+        if (!active) return;
+
+        if (subscriptionError) {
+          console.warn(
+            "Messages Realtime subscription error:",
+            subscriptionError.message
+          );
+        }
+
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          console.warn(
+            "Messages Realtime channel status:",
+            status
+          );
+        }
+      });
 
     return () => {
-      supabase.removeChannel(channel);
+      active = false;
+
+      // Remove only the channel created by this effect.
+      void supabase.removeChannel(channel);
     };
-  }, [userId, selected?.conversation_id, loadInbox, loadMessages]);
+  }, [userId]);
 
   useEffect(() => {
     const term = search.trim();
@@ -189,6 +273,7 @@ export default function MessagesScreen() {
     }
 
     let cancelled = false;
+
     setSearching(true);
 
     const timer = setTimeout(async () => {
@@ -222,6 +307,7 @@ export default function MessagesScreen() {
     setSearch("");
     setPeople([]);
     setError("");
+
     await loadMessages(conversation.conversation_id);
   };
 
@@ -237,7 +323,9 @@ export default function MessagesScreen() {
     setSearching(false);
 
     if (createError || !data) {
-      setError(createError?.message || "Could not open this conversation.");
+      setError(
+        createError?.message || "Could not open this conversation."
+      );
       return;
     }
 
@@ -255,6 +343,7 @@ export default function MessagesScreen() {
     setSearch("");
     setPeople([]);
     setMessages([]);
+
     await loadMessages(conversation.conversation_id);
     await loadInbox();
   };
@@ -288,10 +377,13 @@ export default function MessagesScreen() {
     }
 
     setMessageText("");
+
     await loadMessages(selected.conversation_id);
     await loadInbox();
 
-    setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 100);
+    setTimeout(() => {
+      listRef.current?.scrollToEnd({ animated: true });
+    }, 100);
   };
 
   const goBack = () => {
@@ -299,16 +391,26 @@ export default function MessagesScreen() {
     setMessages([]);
     setMessageText("");
     setError("");
-    loadInbox();
+
+    void loadInbox();
   };
 
-  const renderConversation = ({ item }: { item: Conversation }) => (
+  const renderConversation = ({
+    item,
+  }: {
+    item: Conversation;
+  }) => (
     <Pressable
-      style={({ pressed }) => [styles.conversationRow, pressed && styles.pressed]}
+      style={({ pressed }) => [
+        styles.conversationRow,
+        pressed && styles.pressed,
+      ]}
       onPress={() => openConversation(item)}
     >
       <View style={styles.avatar}>
-        <Text style={styles.avatarText}>{initials(item.display_name)}</Text>
+        <Text style={styles.avatarText}>
+          {initials(item.display_name)}
+        </Text>
       </View>
 
       <View style={styles.conversationInfo}>
@@ -316,20 +418,28 @@ export default function MessagesScreen() {
           <Text style={styles.personName} numberOfLines={1}>
             {item.display_name}
           </Text>
-          <Text style={styles.timeText}>{formatTime(item.last_message_at)}</Text>
+
+          <Text style={styles.timeText}>
+            {formatTime(item.last_message_at)}
+          </Text>
         </View>
+
         <View style={styles.previewLine}>
           <Text style={styles.messagePreview} numberOfLines={1}>
             {item.last_message || "Start a conversation"}
           </Text>
+
           {Number(item.unread_count) > 0 && (
             <View style={styles.unreadBadge}>
               <Text style={styles.unreadText}>
-                {Number(item.unread_count) > 99 ? "99+" : item.unread_count}
+                {Number(item.unread_count) > 99
+                  ? "99+"
+                  : item.unread_count}
               </Text>
             </View>
           )}
         </View>
+
         {item.username ? (
           <Text style={styles.usernameText}>@{item.username}</Text>
         ) : null}
@@ -341,18 +451,26 @@ export default function MessagesScreen() {
 
   const renderPerson = ({ item }: { item: Person }) => (
     <Pressable
-      style={({ pressed }) => [styles.personRow, pressed && styles.pressed]}
+      style={({ pressed }) => [
+        styles.personRow,
+        pressed && styles.pressed,
+      ]}
       onPress={() => startConversation(item)}
     >
       <View style={styles.avatar}>
-        <Text style={styles.avatarText}>{initials(item.display_name)}</Text>
+        <Text style={styles.avatarText}>
+          {initials(item.display_name)}
+        </Text>
       </View>
+
       <View style={styles.conversationInfo}>
         <Text style={styles.personName}>{item.display_name}</Text>
+
         <Text style={styles.usernameText}>
           {item.username ? `@${item.username}` : "EntStream member"}
         </Text>
       </View>
+
       <View style={styles.messageAction}>
         <Feather name="message-circle" size={16} color={C.orange} />
       </View>
@@ -363,8 +481,12 @@ export default function MessagesScreen() {
     return (
       <SafeAreaView style={styles.loadingScreen}>
         <StatusBar barStyle="light-content" />
+
         <ActivityIndicator color={C.orange} size="large" />
-        <Text style={styles.loadingText}>Opening your messages...</Text>
+
+        <Text style={styles.loadingText}>
+          Opening your messages...
+        </Text>
       </SafeAreaView>
     );
   }
@@ -373,6 +495,7 @@ export default function MessagesScreen() {
     return (
       <SafeAreaView style={styles.container} edges={["top"]}>
         <StatusBar barStyle="light-content" />
+
         <KeyboardAvoidingView
           style={styles.flex}
           behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -382,17 +505,23 @@ export default function MessagesScreen() {
             <Pressable onPress={goBack} style={styles.backButton}>
               <Feather name="arrow-left" size={20} color={C.white} />
             </Pressable>
+
             <View style={styles.smallAvatar}>
               <Text style={styles.smallAvatarText}>
                 {initials(selected.display_name)}
               </Text>
             </View>
+
             <View style={styles.threadIdentity}>
               <Text style={styles.threadName} numberOfLines={1}>
                 {selected.display_name}
               </Text>
-              <Text style={styles.threadStatus}>EntStream member</Text>
+
+              <Text style={styles.threadStatus}>
+                EntStream member
+              </Text>
             </View>
+
             <View style={styles.secureIcon}>
               <Feather name="lock" size={15} color={C.green} />
             </View>
@@ -410,13 +539,23 @@ export default function MessagesScreen() {
             keyExtractor={(item) => item.id}
             contentContainerStyle={styles.messageList}
             showsVerticalScrollIndicator={false}
-            onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
+            onContentSizeChange={() =>
+              listRef.current?.scrollToEnd({ animated: false })
+            }
             ListEmptyComponent={
               <View style={styles.threadEmpty}>
                 <View style={styles.emptyIcon}>
-                  <Feather name="message-circle" size={25} color={C.orange} />
+                  <Feather
+                    name="message-circle"
+                    size={25}
+                    color={C.orange}
+                  />
                 </View>
-                <Text style={styles.emptyTitle}>Start the conversation</Text>
+
+                <Text style={styles.emptyTitle}>
+                  Start the conversation
+                </Text>
+
                 <Text style={styles.emptySubtitle}>
                   Send a message to {selected.display_name}.
                 </Text>
@@ -426,20 +565,50 @@ export default function MessagesScreen() {
               const mine = item.sender_id === userId;
 
               return (
-                <View style={[styles.messageLine, mine ? styles.myLine : styles.theirLine]}>
-                  <View style={[styles.bubble, mine ? styles.myBubble : styles.theirBubble]}>
-                    <Text style={[styles.bubbleText, mine && styles.myBubbleText]}>
+                <View
+                  style={[
+                    styles.messageLine,
+                    mine ? styles.myLine : styles.theirLine,
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.bubble,
+                      mine ? styles.myBubble : styles.theirBubble,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.bubbleText,
+                        mine && styles.myBubbleText,
+                      ]}
+                    >
                       {item.body}
                     </Text>
+
                     <View style={styles.bubbleFooter}>
-                      <Text style={[styles.bubbleTime, mine && styles.myBubbleTime]}>
+                      <Text
+                        style={[
+                          styles.bubbleTime,
+                          mine && styles.myBubbleTime,
+                        ]}
+                      >
                         {formatTime(item.created_at)}
                       </Text>
+
                       {mine && (
                         <Feather
-                          name={item.read_at ? "check-circle" : "check"}
+                          name={
+                            item.read_at
+                              ? "check-circle"
+                              : "check"
+                          }
                           size={11}
-                          color={item.read_at ? C.gold : "#D4B18A"}
+                          color={
+                            item.read_at
+                              ? C.orangeLight
+                              : "#D4B18A"
+                          }
                         />
                       )}
                     </View>
@@ -459,12 +628,14 @@ export default function MessagesScreen() {
               multiline
               maxLength={4000}
             />
+
             <Pressable
               onPress={sendMessage}
               disabled={!messageText.trim() || sending}
               style={[
                 styles.sendButton,
-                (!messageText.trim() || sending) && styles.sendDisabled,
+                (!messageText.trim() || sending) &&
+                  styles.sendDisabled,
               ]}
             >
               {sending ? (
@@ -483,7 +654,9 @@ export default function MessagesScreen() {
 
   const visibleConversations =
     inboxFilter === "unread"
-      ? conversations.filter((item) => Number(item.unread_count) > 0)
+      ? conversations.filter(
+          (item) => Number(item.unread_count) > 0
+        )
       : conversations;
 
   return (
@@ -493,12 +666,16 @@ export default function MessagesScreen() {
       <View style={styles.header}>
         <View>
           <Text style={styles.heading}>Messages</Text>
-          <Text style={styles.headerSubtitle}>Your private conversations</Text>
+
+          <Text style={styles.headerSubtitle}>
+            Your private conversations
+          </Text>
         </View>
       </View>
 
       <View style={styles.searchBox}>
         <Feather name="search" size={18} color={C.muted} />
+
         <TextInput
           ref={searchInputRef}
           value={search}
@@ -509,6 +686,7 @@ export default function MessagesScreen() {
           autoCapitalize="none"
           autoCorrect={false}
         />
+
         {search.length > 0 && (
           <Pressable onPress={() => setSearch("")} hitSlop={10}>
             <Feather name="x-circle" size={17} color={C.muted} />
@@ -533,6 +711,7 @@ export default function MessagesScreen() {
             >
               All messages
             </Text>
+
             <Text
               style={[
                 styles.filterCount,
@@ -558,6 +737,7 @@ export default function MessagesScreen() {
             >
               Unread
             </Text>
+
             <Text
               style={[
                 styles.filterCount,
@@ -565,7 +745,8 @@ export default function MessagesScreen() {
               ]}
             >
               {conversations.reduce(
-                (total, item) => total + Number(item.unread_count || 0),
+                (total, item) =>
+                  total + Number(item.unread_count || 0),
                 0
               )}
             </Text>
@@ -585,8 +766,12 @@ export default function MessagesScreen() {
             <Text style={styles.sectionTitle}>Find members</Text>
             <Text style={styles.sectionCaption}>PEOPLE</Text>
           </View>
+
           {searching ? (
-            <ActivityIndicator color={C.orange} style={{ marginTop: 25 }} />
+            <ActivityIndicator
+              color={C.orange}
+              style={{ marginTop: 25 }}
+            />
           ) : (
             <FlatList
               data={people}
@@ -597,7 +782,11 @@ export default function MessagesScreen() {
               ListEmptyComponent={
                 <View style={styles.emptyState}>
                   <Feather name="users" size={28} color={C.orange} />
-                  <Text style={styles.emptyTitle}>No members found</Text>
+
+                  <Text style={styles.emptyTitle}>
+                    No members found
+                  </Text>
+
                   <Text style={styles.emptySubtitle}>
                     Try another name or username.
                   </Text>
@@ -610,10 +799,20 @@ export default function MessagesScreen() {
         <>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>
-              {inboxFilter === "unread" ? "Unread messages" : "Your conversations"}
+              {inboxFilter === "unread"
+                ? "Unread messages"
+                : "Your conversations"}
             </Text>
-            <Pressable onPress={loadInbox} style={styles.refreshButton}>
-              <Feather name="refresh-cw" size={15} color={C.orange} />
+
+            <Pressable
+              onPress={() => void loadInbox()}
+              style={styles.refreshButton}
+            >
+              <Feather
+                name="refresh-cw"
+                size={15}
+                color={C.orange}
+              />
             </Pressable>
           </View>
 
@@ -638,16 +837,22 @@ export default function MessagesScreen() {
               <View style={styles.emptyState}>
                 <View style={styles.emptyIcon}>
                   <Feather
-                    name={inboxFilter === "unread" ? "check-circle" : "message-square"}
+                    name={
+                      inboxFilter === "unread"
+                        ? "check-circle"
+                        : "message-square"
+                    }
                     size={27}
                     color={C.orange}
                   />
                 </View>
+
                 <Text style={styles.emptyTitle}>
                   {inboxFilter === "unread"
                     ? "You're all caught up"
                     : "Your inbox is waiting"}
                 </Text>
+
                 <Text style={styles.emptySubtitle}>
                   {inboxFilter === "unread"
                     ? "You don't have any unread conversations."
@@ -665,13 +870,19 @@ export default function MessagesScreen() {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   container: { flex: 1, backgroundColor: C.bg },
+
   loadingScreen: {
     flex: 1,
     backgroundColor: C.bg,
     alignItems: "center",
     justifyContent: "center",
   },
-  loadingText: { color: C.muted, fontSize: 12, marginTop: 12 },
+  loadingText: {
+    color: C.muted,
+    fontSize: 12,
+    marginTop: 12,
+  },
+
   header: {
     paddingHorizontal: 20,
     paddingTop: 18,
@@ -680,13 +891,19 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
-  heading: { color: C.white, fontSize: 28, fontWeight: "900", letterSpacing: -0.7 },
+  heading: {
+    color: C.white,
+    fontSize: 28,
+    fontWeight: "900",
+    letterSpacing: -0.7,
+  },
   headerSubtitle: {
     color: C.muted,
     fontSize: 11,
     marginTop: 5,
     letterSpacing: 0.1,
   },
+
   searchBox: {
     height: 49,
     marginHorizontal: 17,
@@ -699,7 +916,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
-  searchInput: { flex: 1, color: C.white, fontSize: 12, height: "100%" },
+  searchInput: {
+    flex: 1,
+    color: C.white,
+    fontSize: 12,
+    height: "100%",
+  },
+
   filterRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -722,10 +945,19 @@ const styles = StyleSheet.create({
     backgroundColor: "#302216",
     borderColor: "#805126",
   },
-  filterText: { color: C.muted, fontSize: 10, fontWeight: "700" },
+  filterText: {
+    color: C.muted,
+    fontSize: 10,
+    fontWeight: "700",
+  },
   filterTextActive: { color: C.white },
-  filterCount: { color: C.muted, fontSize: 9, fontWeight: "800" },
+  filterCount: {
+    color: C.muted,
+    fontSize: 9,
+    fontWeight: "800",
+  },
   filterCountActive: { color: C.orange },
+
   sectionHeader: {
     paddingHorizontal: 19,
     paddingTop: 24,
@@ -734,8 +966,16 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
-  sectionTitle: { color: C.white, fontSize: 15, fontWeight: "900" },
-  sectionCaption: { color: C.muted, fontSize: 8, letterSpacing: 1.2 },
+  sectionTitle: {
+    color: C.white,
+    fontSize: 15,
+    fontWeight: "900",
+  },
+  sectionCaption: {
+    color: C.muted,
+    fontSize: 8,
+    letterSpacing: 1.2,
+  },
   refreshButton: {
     width: 32,
     height: 32,
@@ -744,8 +984,16 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  inboxList: { paddingHorizontal: 17, paddingBottom: 25, flexGrow: 1 },
-  peopleList: { paddingHorizontal: 17, paddingBottom: 25 },
+
+  inboxList: {
+    paddingHorizontal: 17,
+    paddingBottom: 25,
+    flexGrow: 1,
+  },
+  peopleList: {
+    paddingHorizontal: 17,
+    paddingBottom: 25,
+  },
   conversationRow: {
     minHeight: 82,
     flexDirection: "row",
@@ -762,6 +1010,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: C.border,
   },
+
   avatar: {
     width: 51,
     height: 51,
@@ -772,14 +1021,43 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  avatarText: { color: C.gold, fontSize: 16, fontWeight: "900" },
+  avatarText: {
+    color: C.orangeLight,
+    fontSize: 16,
+    fontWeight: "900",
+  },
   conversationInfo: { flex: 1 },
-  nameLine: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  personName: { color: C.white, fontSize: 13, fontWeight: "800", flex: 1 },
-  timeText: { color: C.muted, fontSize: 10, marginLeft: 8 },
-  previewLine: { flexDirection: "row", alignItems: "center", marginTop: 6 },
-  messagePreview: { color: C.muted, fontSize: 11, flex: 1 },
-  usernameText: { color: C.muted, fontSize: 9, marginTop: 4 },
+  nameLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  personName: {
+    color: C.white,
+    fontSize: 13,
+    fontWeight: "800",
+    flex: 1,
+  },
+  timeText: {
+    color: C.muted,
+    fontSize: 10,
+    marginLeft: 8,
+  },
+  previewLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginTop: 6,
+  },
+  messagePreview: {
+    color: C.muted,
+    fontSize: 11,
+    flex: 1,
+  },
+  usernameText: {
+    color: C.muted,
+    fontSize: 9,
+    marginTop: 4,
+  },
   unreadBadge: {
     minWidth: 19,
     height: 19,
@@ -790,7 +1068,11 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginLeft: 8,
   },
-  unreadText: { color: C.bg, fontSize: 9, fontWeight: "900" },
+  unreadText: {
+    color: C.bg,
+    fontSize: 9,
+    fontWeight: "900",
+  },
   messageAction: {
     width: 34,
     height: 34,
@@ -799,6 +1081,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+
   emptyState: {
     flex: 1,
     minHeight: 260,
@@ -814,7 +1097,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  emptyTitle: { color: C.white, fontSize: 15, fontWeight: "900", marginTop: 16 },
+  emptyTitle: {
+    color: C.white,
+    fontSize: 15,
+    fontWeight: "900",
+    marginTop: 16,
+  },
   emptySubtitle: {
     color: C.muted,
     fontSize: 11,
@@ -822,6 +1110,7 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginTop: 7,
   },
+
   errorBanner: {
     marginHorizontal: 17,
     marginTop: 10,
@@ -831,8 +1120,13 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     padding: 10,
   },
-  errorText: { color: "#F2B77E", fontSize: 10, lineHeight: 16 },
+  errorText: {
+    color: "#F2B77E",
+    fontSize: 10,
+    lineHeight: 16,
+  },
   pressed: { opacity: 0.7 },
+
   threadHeader: {
     minHeight: 66,
     paddingHorizontal: 13,
@@ -858,10 +1152,22 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  smallAvatarText: { color: C.gold, fontSize: 13, fontWeight: "900" },
+  smallAvatarText: {
+    color: C.orangeLight,
+    fontSize: 13,
+    fontWeight: "900",
+  },
   threadIdentity: { flex: 1 },
-  threadName: { color: C.white, fontSize: 12, fontWeight: "900" },
-  threadStatus: { color: C.green, fontSize: 9, marginTop: 4 },
+  threadName: {
+    color: C.white,
+    fontSize: 12,
+    fontWeight: "900",
+  },
+  threadStatus: {
+    color: C.green,
+    fontSize: 9,
+    marginTop: 4,
+  },
   secureIcon: {
     width: 32,
     height: 32,
@@ -870,8 +1176,17 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  messageList: { padding: 15, flexGrow: 1, justifyContent: "flex-end" },
-  messageLine: { width: "100%", marginVertical: 5, flexDirection: "row" },
+
+  messageList: {
+    padding: 15,
+    flexGrow: 1,
+    justifyContent: "flex-end",
+  },
+  messageLine: {
+    width: "100%",
+    marginVertical: 5,
+    flexDirection: "row",
+  },
   myLine: { justifyContent: "flex-end" },
   theirLine: { justifyContent: "flex-start" },
   bubble: {
@@ -881,14 +1196,21 @@ const styles = StyleSheet.create({
     paddingBottom: 7,
     borderRadius: 15,
   },
-  myBubble: { backgroundColor: "#59371E", borderBottomRightRadius: 4 },
+  myBubble: {
+    backgroundColor: "#59371E",
+    borderBottomRightRadius: 4,
+  },
   theirBubble: {
     backgroundColor: C.panel2,
     borderWidth: 1,
     borderColor: C.border,
     borderBottomLeftRadius: 4,
   },
-  bubbleText: { color: C.white, fontSize: 12, lineHeight: 18 },
+  bubbleText: {
+    color: C.white,
+    fontSize: 12,
+    lineHeight: 18,
+  },
   myBubbleText: { color: C.white },
   bubbleFooter: {
     flexDirection: "row",
@@ -897,9 +1219,16 @@ const styles = StyleSheet.create({
     gap: 5,
     marginTop: 5,
   },
-  bubbleTime: { color: C.muted, fontSize: 8 },
+  bubbleTime: {
+    color: C.muted,
+    fontSize: 8,
+  },
   myBubbleTime: { color: "#D4B18A" },
-  threadEmpty: { alignItems: "center", paddingVertical: 35 },
+  threadEmpty: {
+    alignItems: "center",
+    paddingVertical: 35,
+  },
+
   composer: {
     minHeight: 62,
     paddingHorizontal: 12,

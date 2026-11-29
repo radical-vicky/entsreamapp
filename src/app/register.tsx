@@ -121,8 +121,19 @@ export default function RegisterScreen() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [agreed, setAgreed] = useState(false);
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  const clearError = (key: string) => {
+    if (!errors[key]) return;
+
+    setErrors(previous => {
+      const updated = { ...previous };
+      delete updated[key];
+      return updated;
+    });
+  };
 
   const handleSignup = async () => {
     if (loading) return;
@@ -154,6 +165,11 @@ export default function RegisterScreen() {
       newErrors.confirmPassword = 'Passwords do not match';
     }
 
+    if (!ageConfirmed) {
+      newErrors.ageConfirmed =
+        'You must confirm that you are 18 years or older to use EntStream.';
+    }
+
     if (!agreed) {
       newErrors.agreed =
         'You must agree to the Terms and Privacy Policy';
@@ -173,6 +189,7 @@ export default function RegisterScreen() {
         email: email.trim().toLowerCase(),
         phone: phone.trim(),
         password,
+        ageConfirmed,
       });
 
       if (result.success) {
@@ -180,7 +197,7 @@ export default function RegisterScreen() {
           type: 'success',
           title: 'Account created',
           message:
-            'Your account is ready! You can now log in to EntStream.',
+            'Your EntStream account is ready. You can now log in.',
           onClose: () =>
             router.replace('/login?newUser=true'),
         });
@@ -208,6 +225,15 @@ export default function RegisterScreen() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleUnder18 = () => {
+    showAlert({
+      type: 'error',
+      title: 'Access denied',
+      message:
+        'You must be 18 years or older to create an EntStream account.',
+    });
   };
 
   return (
@@ -278,31 +304,75 @@ export default function RegisterScreen() {
               error={errors.confirmPassword}
             />
 
+            {/* Age confirmation */}
+            <View style={styles.confirmationSection}>
+              <Text style={styles.sectionTitle}>
+                Age requirement
+              </Text>
+
+              <TouchableOpacity
+                style={styles.checkboxContainer}
+                activeOpacity={0.8}
+                onPress={() => {
+                  setAgeConfirmed(!ageConfirmed);
+                  clearError('ageConfirmed');
+                }}
+              >
+                <View
+                  style={[
+                    styles.checkbox,
+                    ageConfirmed && styles.checkboxActive,
+                    errors.ageConfirmed && styles.checkboxError,
+                  ]}
+                >
+                  {ageConfirmed && (
+                    <Text style={styles.checkmark}>✓</Text>
+                  )}
+                </View>
+
+                <Text style={styles.checkboxText}>
+                  I confirm that I am 18 years old or older.
+                </Text>
+              </TouchableOpacity>
+
+              {errors.ageConfirmed && (
+                <Text style={styles.agreementError}>
+                  {errors.ageConfirmed}
+                </Text>
+              )}
+
+              <TouchableOpacity
+                onPress={handleUnder18}
+                activeOpacity={0.7}
+                style={styles.under18Button}
+              >
+                <Text style={styles.under18Text}>
+                  I am under 18
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Terms and Privacy Policy */}
             <View style={{ marginBottom: SPACING.md }}>
               <TouchableOpacity
                 style={styles.checkboxContainer}
                 activeOpacity={0.8}
                 onPress={() => {
                   setAgreed(!agreed);
-
-                  if (errors.agreed) {
-                    setErrors(previous => {
-                      const updated = { ...previous };
-                      delete updated.agreed;
-                      return updated;
-                    });
-                  }
+                  clearError('agreed');
                 }}
               >
                 <View
                   style={[
                     styles.checkbox,
                     agreed && styles.checkboxActive,
-                    errors.agreed && {
-                      borderColor: COLORS.danger,
-                    },
+                    errors.agreed && styles.checkboxError,
                   ]}
-                />
+                >
+                  {agreed && (
+                    <Text style={styles.checkmark}>✓</Text>
+                  )}
+                </View>
 
                 <Text style={styles.checkboxText}>
                   I agree to the Terms and Privacy Policy
@@ -408,10 +478,27 @@ const styles = StyleSheet.create({
     width: '100%',
   },
 
+  confirmationSection: {
+    marginTop: SPACING.md,
+    marginBottom: SPACING.md,
+    padding: SPACING.md,
+    borderRadius: 12,
+    backgroundColor: '#151515',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+
+  sectionTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 14,
+    fontWeight: '700',
+    marginBottom: SPACING.sm,
+  },
+
   checkboxContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginVertical: SPACING.md,
+    marginVertical: SPACING.sm,
   },
 
   checkbox: {
@@ -421,23 +508,49 @@ const styles = StyleSheet.create({
     borderColor: COLORS.primary,
     marginRight: SPACING.sm,
     borderRadius: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 
   checkboxActive: {
     backgroundColor: COLORS.primary,
   },
 
+  checkboxError: {
+    borderColor: COLORS.danger,
+  },
+
+  checkmark: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '800',
+    lineHeight: 17,
+  },
+
   checkboxText: {
     color: COLORS.textSecondary,
     fontSize: 12,
     flex: 1,
+    lineHeight: 18,
+  },
+
+  under18Button: {
+    alignSelf: 'flex-start',
+    marginTop: SPACING.sm,
+    paddingVertical: 4,
+  },
+
+  under18Text: {
+    color: COLORS.danger,
+    fontSize: 12,
+    fontWeight: '600',
   },
 
   agreementError: {
     color: COLORS.danger,
     fontSize: 12,
     marginLeft: 4,
-    marginTop: -8,
+    marginTop: 4,
   },
 
   dividerContainer: {
