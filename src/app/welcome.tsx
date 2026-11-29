@@ -30,7 +30,7 @@ export default function WelcomeScreen() {
         <View style={styles.contentContainer}>
           <Text style={styles.title}>Welcome to{"\n"}Ent Stream Live</Text>
           <Text style={styles.subtitle}>
-            Go live, watch creators and send tips to the people you love watching.
+            Connect with people, discover live experiences, share your moments and earn through your audience on EntStream.
           </Text>
 
           <TouchableOpacity 
