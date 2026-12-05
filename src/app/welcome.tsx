@@ -1,54 +1,65 @@
-import { View, Text, StyleSheet, TouchableOpacity, Image, Dimensions } from "react-native";
-import { useRouter } from "expo-router";
-import { LinearGradient } from "expo-linear-gradient";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { COLORS, SPACING } from "../theme";
+import { useRouter } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
+import { Image, Pressable, StyleSheet, Text, View, Dimensions } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { COLORS, RADIUS, SCREEN, SPACING, TYPOGRAPHY } from '../theme';
 
-const { height } = Dimensions.get("window");
+const { height } = Dimensions.get('window');
+const HERO_HEIGHT = height * 0.72;
 
 export default function WelcomeScreen() {
   const router = useRouter();
 
   return (
     <View style={styles.container}>
-      {/* Background Image */}
       <Image
-        source={require("../../assets/images/welcome.jpg")}
+        source={require('../../assets/images/welcome.jpg')}
         style={styles.backgroundImage}
         resizeMode="cover"
       />
 
-      {/* Gradient to blend image into the dark background */}
       <LinearGradient
-        colors={["rgba(0,0,0,0.1)", "rgba(18,18,18,0.8)", "#121212"]}
-        locations={[0, 0.6, 1]}
+        colors={[
+          'rgba(11,12,14,0)',
+          'rgba(11,12,14,0.55)',
+          COLORS.background,
+        ]}
+        locations={[0, 0.55, 1]}
         style={styles.gradientOverlay}
       />
 
-      {/* Foreground Content */}
       <SafeAreaView style={styles.contentWrapper} edges={['bottom']}>
         <View style={styles.contentContainer}>
-          <Text style={styles.title}>Welcome to{"\n"}Ent Stream Live</Text>
+          <Text style={styles.eyebrow}>ENTSTREAM</Text>
+
+          <Text style={styles.title}>Go live.{'\n'}Find your people.</Text>
+
           <Text style={styles.subtitle}>
-            Connect with people, discover live experiences, share your moments and earn through your audience on EntStream.
+            Discover live streams, connect with creators, and earn from your audience — all in one place.
           </Text>
 
-          <TouchableOpacity 
-            style={styles.primaryButton}
-            onPress={() => router.push("/register")}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Create a new account"
+            onPress={() => router.push('/register')}
+            style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}
           >
             <Text style={styles.primaryButtonText}>Create account</Text>
-          </TouchableOpacity>
+          </Pressable>
 
-          <TouchableOpacity 
-            style={styles.outlineButton}
-            onPress={() => router.push("/login")}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Log in to an existing account"
+            onPress={() => router.push('/login')}
+            style={({ pressed }) => [styles.ghostButton, pressed && styles.pressed]}
           >
-            <Text style={styles.outlineButtonText}>Login</Text>
-          </TouchableOpacity>
+            <Text style={styles.ghostButtonText}>I already have an account</Text>
+          </Pressable>
 
           <Text style={styles.termsText}>
-            By continuing you agree to our Terms and Privacy Policy
+            By continuing you agree to our{' '}
+            <Text style={styles.termsLink}>Terms</Text> and{' '}
+            <Text style={styles.termsLink}>Privacy Policy</Text>
           </Text>
         </View>
       </SafeAreaView>
@@ -59,72 +70,78 @@ export default function WelcomeScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#000000",
+    backgroundColor: COLORS.background,
   },
   backgroundImage: {
-    position: "absolute",
+    position: 'absolute',
     top: 0,
     left: 0,
-    width: "100%",
-    height: height * 0.75, // Image takes top 75%
+    width: '100%',
+    height: HERO_HEIGHT,
   },
   gradientOverlay: {
-    position: "absolute",
+    position: 'absolute',
     top: 0,
     left: 0,
-    width: "100%",
-    height: height * 0.75,
+    width: '100%',
+    height: HERO_HEIGHT,
   },
   contentWrapper: {
     flex: 1,
-    justifyContent: "flex-end",
+    justifyContent: 'flex-end',
   },
   contentContainer: {
-    padding: SPACING.lg,
-    paddingBottom: SPACING.xl,
+    paddingHorizontal: SCREEN.paddingX,
+    paddingBottom: SPACING.lg,
+  },
+  eyebrow: {
+    ...TYPOGRAPHY.label,
+    color: COLORS.primary,
+    marginBottom: SPACING.sm,
   },
   title: {
-    fontSize: 32,
-    fontWeight: "800",
+    ...TYPOGRAPHY.display,
     color: COLORS.textPrimary,
     marginBottom: SPACING.md,
-    lineHeight: 40,
   },
   subtitle: {
-    fontSize: 14,
+    ...TYPOGRAPHY.body,
     color: COLORS.textSecondary,
     marginBottom: SPACING.xl,
-    lineHeight: 22,
   },
   primaryButton: {
+    height: 52,
+    borderRadius: RADIUS.md,
     backgroundColor: COLORS.primary,
-    paddingVertical: SPACING.md,
-    alignItems: "center",
-    marginBottom: SPACING.md,
-    borderRadius: 12, // Rounded corners
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: SPACING.sm,
   },
   primaryButtonText: {
-    color: "#000",
-    fontWeight: "bold",
-    fontSize: 16,
+    ...TYPOGRAPHY.button,
+    color: COLORS.textInverse,
   },
-  outlineButton: {
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    paddingVertical: SPACING.md,
-    alignItems: "center",
-    marginBottom: SPACING.lg,
-    backgroundColor: 'rgba(0,0,0,0.3)',
-    borderRadius: 12, // Rounded corners
+  ghostButton: {
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: SPACING.md,
   },
-  outlineButtonText: {
+  ghostButtonText: {
+    ...TYPOGRAPHY.body,
     color: COLORS.textPrimary,
-    fontWeight: "bold",
-    fontSize: 16,
+    fontWeight: '600',
+  },
+  pressed: {
+    opacity: 0.85,
   },
   termsText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textTertiary,
+    textAlign: 'center',
+  },
+  termsLink: {
     color: COLORS.textSecondary,
-    fontSize: 10,
-    textAlign: "center",
-  }
+    textDecorationLine: 'underline',
+  },
 });

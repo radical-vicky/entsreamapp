@@ -139,10 +139,7 @@ Deno.serve(async (req) => {
     let role: LiveRole;
     let newlyCreatedSession = false;
 
-    // --------------------------------------------------
     // START BROADCAST
-    // --------------------------------------------------
-
     if (action === "start") {
       const title =
         typeof body.title === "string" ? body.title.trim() : "";
@@ -228,10 +225,7 @@ Deno.serve(async (req) => {
       newlyCreatedSession = true;
     }
 
-    // --------------------------------------------------
     // RESUME BROADCAST
-    // --------------------------------------------------
-
     else if (action === "resume") {
       const sessionId =
         typeof body.sessionId === "string" ? body.sessionId : "";
@@ -289,10 +283,7 @@ Deno.serve(async (req) => {
       role = "creator";
     }
 
-    // --------------------------------------------------
     // JOIN AS VIEWER
-    // --------------------------------------------------
-
     else {
       const sessionId =
         typeof body.sessionId === "string" ? body.sessionId : "";
@@ -340,15 +331,7 @@ Deno.serve(async (req) => {
       });
     }
 
-    // --------------------------------------------------
-    // PREPARE MINUTE USAGE
-    //
-    // This creates a pending record only.
-    // No minutes are consumed here.
-    // The webhook activates billing after LiveKit
-    // confirms that the participant has joined.
-    // --------------------------------------------------
-
+    // Prepare billing. This does not consume minutes.
     const billingRole: BillingRole =
       role === "creator" ? "broadcaster" : "viewer";
 
@@ -410,13 +393,13 @@ Deno.serve(async (req) => {
       });
     }
 
-    // --------------------------------------------------
-    // CREATE LIVEKIT TOKEN
-    // --------------------------------------------------
+    // A fresh identity for every connection prevents LiveKit from
+    // replacing another connection belonging to the same account.
+    const participantIdentity = `${user.id}:${crypto.randomUUID()}`;
 
     try {
       const token = new AccessToken(apiKey, apiSecret, {
-        identity: user.id,
+        identity: participantIdentity,
         name:
           user.user_metadata?.full_name ||
           user.email ||
@@ -442,12 +425,11 @@ Deno.serve(async (req) => {
         role,
         title: session.title,
         usageId,
+        participantIdentity,
       });
     } catch (tokenError) {
       console.error("LiveKit token creation:", tokenError);
 
-      // No participant joined, so cancel pending usage.
-      // This does not charge the user's minute wallet.
       await cancelPendingUsage(admin, usageId, user.id);
 
       if (newlyCreatedSession) {

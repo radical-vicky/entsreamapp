@@ -1,5 +1,4 @@
-﻿
-import React, { useCallback, useEffect, useRef, useState } from "react";
+﻿import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -7,7 +6,6 @@ import {
   Dimensions,
   FlatList,
   Keyboard,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -18,7 +16,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import {
@@ -32,22 +30,25 @@ import { Track, RoomEvent } from "livekit-client";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { supabase } from "@/lib/supabase";
 import { getLiveSession, clearLiveSession } from "@/lib/liveSession";
+import { COLORS, RADIUS, SPACING, TYPOGRAPHY } from "@/theme";
 
 const { width: screenW } = Dimensions.get("window");
 
+// Theme aliases — surgical mapping so the rest of the file (which uses C.x)
+// stays byte-identical. Zero risk to LiveKit / billing / chat logic.
 const C = {
-  black: "#08090B",
-  panel: "#12141A",
-  panel2: "#1B1E26",
-  orange: "#FF861F",
-  gold: "#FFB454",
-  white: "#FFFFFF",
-  text: "rgba(255,255,255,0.92)",
-  muted: "#A0A3AA",
-  green: "#36D399",
+  black: COLORS.background,
+  panel: COLORS.surface,
+  panel2: COLORS.border,
+  orange: COLORS.primary,
+  gold: COLORS.primary,
+  white: COLORS.textPrimary,
+  text: COLORS.textPrimary,
+  muted: COLORS.textTertiary,
+  green: COLORS.success || "#36D399",
   glass: "rgba(12,13,17,0.55)",
   glassStrong: "rgba(12,13,17,0.78)",
-  border: "rgba(255,255,255,0.12)",
+  border: COLORS.border,
 };
 
 type ChatMessage = {
@@ -57,10 +58,6 @@ type ChatMessage = {
   timestamp: number;
 };
 
-/**
- * React Native/Hermes-safe UTF-8 helpers.
- * Avoid relying on global TextEncoder/TextDecoder implementations.
- */
 const encodeUtf8 = (value: string): Uint8Array => {
   const encoded = encodeURIComponent(value);
   const bytes: number[] = [];
@@ -171,7 +168,7 @@ function PulseDot({ color, size = 8 }: { color: string; size?: number }) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Creator room                                                       */
+/* Creator room                                                        */
 /* ------------------------------------------------------------------ */
 
 function CreatorRoom({
@@ -180,12 +177,16 @@ function CreatorRoom({
   usageId,
   onEnd,
   ending,
+  connectionStatus,
+  connectionError,
 }: {
   title: string;
   category: string;
   usageId: string;
   onEnd: () => void;
   ending: boolean;
+  connectionStatus: "connecting" | "connected" | "reconnecting" | "error";
+  connectionError: string;
 }) {
   const insets = useSafeAreaInsets();
   const room = useRoomContext();
@@ -205,13 +206,16 @@ function CreatorRoom({
   const [showViewers, setShowViewers] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [kbLift, setKbLift] = useState(0);
 
-  const composerRef = useRef<View>(null);
+  const [likedBy, setLikedBy] = useState<Set<string>>(() => new Set());
+
   const listRef = useRef<FlatList<ChatMessage>>(null);
+  const inputRef = useRef<TextInput>(null);
 
   const billingStoppedRef = useRef(false);
   const automaticEndTriggeredRef = useRef(false);
+
+  const translateY = useRef(new Animated.Value(0)).current;
 
   const localCamera = tracks.find(
     (track) =>
@@ -221,8 +225,8 @@ function CreatorRoom({
   );
 
   const viewerCount = Math.max(0, participants.length - 1);
+  const likeCount = likedBy.size;
 
-  // Display timer only. Actual billing time is calculated by the server.
   useEffect(() => {
     const timer = setInterval(() => {
       setSeconds((value) => value + 1);
@@ -377,11 +381,8 @@ function CreatorRoom({
       }
 
       connected = true;
-
-      // Settle immediately after LiveKit confirms the connection.
       void sendHeartbeat();
 
-      // Continue settling every 15 seconds.
       heartbeatTimer = setInterval(() => {
         void sendHeartbeat();
       }, 15000);
@@ -400,7 +401,6 @@ function CreatorRoom({
 
     return () => {
       mounted = false;
-
       stopHeartbeat();
 
       room.off(RoomEvent.Connected, startHeartbeat);
@@ -413,31 +413,42 @@ function CreatorRoom({
   /* ---------------------------------------------------------------- */
 
   useEffect(() => {
-    const show = Keyboard.addListener("keyboardDidShow", (e) => {
-      setKeyboardOpen(true);
-      const keyboardTop = e.endCoordinates.screenY;
+    const showEvent =
+      Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hideEvent =
+      Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
 
-      setTimeout(() => {
-        composerRef.current?.measureInWindow((_x, y, _w, h) => {
-          const overlap = y + h - keyboardTop;
-          setKbLift((previous) => Math.max(0, previous + overlap + 12));
-        });
-      }, 60);
+    const show = Keyboard.addListener(showEvent, (e) => {
+      const height = e.endCoordinates?.height ?? 0;
+      setKeyboardOpen(true);
+
+      Animated.timing(translateY, {
+        toValue: -height,
+        duration: Platform.OS === "ios" ? e.duration || 250 : 160,
+        useNativeDriver: true,
+      }).start(() => {
+        listRef.current?.scrollToEnd({ animated: true });
+      });
     });
 
-    const hide = Keyboard.addListener("keyboardDidHide", () => {
+    const hide = Keyboard.addListener(hideEvent, () => {
       setKeyboardOpen(false);
-      setKbLift(0);
+
+      Animated.timing(translateY, {
+        toValue: 0,
+        duration: Platform.OS === "ios" ? 250 : 160,
+        useNativeDriver: true,
+      }).start();
     });
 
     return () => {
       show.remove();
       hide.remove();
     };
-  }, []);
+  }, [translateY]);
 
   /* ---------------------------------------------------------------- */
-  /* LiveKit chat                                                      */
+  /* Shared LiveKit chat and likes                                     */
   /* ---------------------------------------------------------------- */
 
   useEffect(() => {
@@ -448,22 +459,65 @@ function CreatorRoom({
       try {
         const parsed = JSON.parse(decodeUtf8(payload));
 
-        if (parsed?.type !== "chat" || !parsed?.text) return;
+        if (parsed?.type === "entstream-chat" || parsed?.type === "chat") {
+          const cleanText = String(parsed?.text || "").trim().slice(0, 500);
 
-        const incoming: ChatMessage = {
-          id: `${Date.now()}-${Math.random()}`,
-          sender:
-            parsed.sender ||
-            participant?.name ||
+          if (!cleanText) return;
+
+          if (
+            participant?.identity &&
+            participant.identity === room.localParticipant.identity
+          ) {
+            return;
+          }
+
+          const incoming: ChatMessage = {
+            id: `${participant?.identity || "viewer"}-${parsed?.timestamp || Date.now()}-${Math.random()}`,
+            sender:
+              String(parsed?.senderName || parsed?.sender || "").trim() ||
+              participant?.name ||
+              participant?.identity ||
+              String(parsed?.senderId || parsed?.senderIdentity || "") ||
+              "Viewer",
+            text: cleanText,
+            timestamp: Number(parsed?.timestamp) || Date.now(),
+          };
+
+          setMessages((previous) => [...previous.slice(-49), incoming]);
+          return;
+        }
+
+        if (parsed?.type === "entstream-like") {
+          const identity =
             participant?.identity ||
-            "Viewer",
-          text: String(parsed.text).slice(0, 500),
-          timestamp: Date.now(),
-        };
+            String(
+              parsed?.senderId ||
+                parsed?.senderIdentity ||
+                parsed?.identity ||
+                ""
+            );
 
-        setMessages((previous) => [...previous.slice(-49), incoming]);
+          if (!identity || identity === room.localParticipant.identity) {
+            return;
+          }
+
+          setLikedBy((previous) => {
+            const next = new Set(previous);
+
+            if (parsed?.liked === true) {
+              next.add(identity);
+            } else if (parsed?.liked === false) {
+              next.delete(identity);
+            }
+
+            return next;
+          });
+        }
       } catch (error) {
-        console.warn("[EntStream Chat] Could not decode incoming message:", error);
+        console.warn(
+          "[EntStream Live Data] Could not decode incoming event:",
+          error
+        );
       }
     };
 
@@ -532,21 +586,27 @@ function CreatorRoom({
   };
 
   const sendMessage = async () => {
-    const clean = message.trim();
+    const clean = message.trim().slice(0, 500);
 
     if (!clean || sending) return;
 
     setSending(true);
 
     try {
+      const timestamp = Date.now();
+      const senderName =
+        room.localParticipant.name ||
+        room.localParticipant.identity ||
+        "Creator";
+
       const payload = encodeUtf8(
         JSON.stringify({
-          type: "chat",
+          type: "entstream-chat",
           text: clean,
-          sender:
-            room.localParticipant.name ||
-            room.localParticipant.identity ||
-            "Creator",
+          sender: senderName,
+          senderName,
+          senderId: room.localParticipant.identity,
+          timestamp,
         })
       );
 
@@ -557,16 +617,19 @@ function CreatorRoom({
       setMessages((previous) => [
         ...previous.slice(-49),
         {
-          id: `${Date.now()}-local`,
+          id: `${room.localParticipant.identity}-${timestamp}-local`,
           sender: "You",
           text: clean,
-          timestamp: Date.now(),
+          timestamp,
         },
       ]);
 
       setMessage("");
     } catch (error: any) {
-      console.warn("[EntStream Chat] Message send failed:", error?.message || error);
+      console.warn(
+        "[EntStream Chat] Message send failed:",
+        error?.message || error
+      );
       Alert.alert("Message not sent", "Please try again.");
     } finally {
       setSending(false);
@@ -600,6 +663,11 @@ function CreatorRoom({
     );
   };
 
+  // Calculate dynamic bottom offset for right rail
+  const rightRailBottomOffset = keyboardOpen
+    ? Math.max(insets.bottom, 12) + 8 + 50 + 14 + 110
+    : Math.max(insets.bottom, 12) + 8 + 50 + 14;
+
   return (
     <View style={styles.screen}>
       <StatusBar hidden />
@@ -616,14 +684,48 @@ function CreatorRoom({
         ) : (
           <View style={styles.cameraFallback}>
             <View style={styles.cameraFallbackIcon}>
-              <Feather name="video-off" size={34} color={C.orange} />
+              {connectionStatus === "connecting" ||
+              connectionStatus === "reconnecting" ? (
+                <ActivityIndicator color={C.orange} size="large" />
+              ) : (
+                <Feather name="video-off" size={34} color={C.orange} />
+              )}
             </View>
             <Text style={styles.cameraFallbackTitle}>
-              Camera preview unavailable
+              {connectionStatus === "connecting"
+                ? "Starting your studio..."
+                : connectionStatus === "reconnecting"
+                  ? "Restoring your connection..."
+                  : connectionStatus === "error"
+                    ? "Connection interrupted"
+                    : "Camera preview unavailable"}
             </Text>
             <Text style={styles.cameraFallbackText}>
-              Check your camera permission and connection
+              {connectionError ||
+                (connectionStatus === "connected"
+                  ? "Your camera has not started. Check camera permission and try enabling the camera."
+                  : "Please wait while EntStream connects your broadcast.")}
             </Text>
+            {connectionStatus === "connected" && (
+              <Pressable
+                style={styles.cameraRetryButton}
+                onPress={async () => {
+                  try {
+                    await room.localParticipant.setCameraEnabled(true);
+                    setCameraEnabled(true);
+                  } catch (error: any) {
+                    Alert.alert(
+                      "Camera unavailable",
+                      error?.message ||
+                        "Allow EntStream to use your camera, then try again."
+                    );
+                  }
+                }}
+              >
+                <Feather name="refresh-cw" size={15} color={C.black} />
+                <Text style={styles.cameraRetryText}>Start camera</Text>
+              </Pressable>
+            )}
           </View>
         )}
       </View>
@@ -657,9 +759,25 @@ function CreatorRoom({
         ]}
       >
         <View style={styles.topLeft}>
-          <View style={styles.liveBadge}>
-            <PulseDot color={C.green} size={6} />
-            <Text style={styles.liveBadgeText}>LIVE</Text>
+          <View
+            style={[
+              styles.liveBadge,
+              connectionStatus !== "connected" && styles.liveBadgePending,
+            ]}
+          >
+            <PulseDot
+              color={connectionStatus === "connected" ? C.green : C.gold}
+              size={6}
+            />
+            <Text style={styles.liveBadgeText}>
+              {connectionStatus === "connected"
+                ? "LIVE"
+                : connectionStatus === "error"
+                  ? "CONNECTION ISSUE"
+                  : connectionStatus === "reconnecting"
+                    ? "RECONNECTING"
+                    : "CONNECTING"}
+            </Text>
           </View>
 
           <View style={styles.timerBadge}>
@@ -678,6 +796,11 @@ function CreatorRoom({
             <Text style={styles.viewerCount}>{viewerCount}</Text>
             <Feather name="chevron-down" size={14} color={C.muted} />
           </Pressable>
+
+          <View style={styles.likeBadge}>
+            <Feather name="heart" size={14} color={C.orange} />
+            <Text style={styles.likeCount}>{likeCount}</Text>
+          </View>
 
           <Pressable
             style={styles.endButton}
@@ -704,74 +827,78 @@ function CreatorRoom({
         </View>
       )}
 
-      {!keyboardOpen && (
-        <View
-          style={[
-            styles.rightRail,
-            { bottom: Math.max(insets.bottom, 12) + 8 + 50 + 14 },
-          ]}
-        >
-          <Pressable style={styles.railItem} onPress={flipCamera}>
-            <View style={styles.railButton}>
-              <Feather name="refresh-cw" size={22} color={C.white} />
-            </View>
-            <Text style={styles.railLabel}>Flip</Text>
-          </Pressable>
+      <View
+        style={[
+          styles.rightRail,
+          { bottom: rightRailBottomOffset },
+        ]}
+      >
+        <Pressable style={styles.railItem} onPress={flipCamera}>
+          <View style={styles.railButton}>
+            <Feather name="refresh-cw" size={22} color={C.white} />
+          </View>
+          <Text style={styles.railLabel}>Flip</Text>
+        </Pressable>
 
-          <Pressable style={styles.railItem} onPress={toggleMic}>
-            <View
-              style={[
-                styles.railButton,
-                !micEnabled && styles.railButtonOff,
-              ]}
-            >
-              <Feather
-                name={micEnabled ? "mic" : "mic-off"}
-                size={22}
-                color={micEnabled ? C.white : C.orange}
-              />
-            </View>
-            <Text style={[styles.railLabel, !micEnabled && styles.railLabelOff]}>
-              {micEnabled ? "Mic" : "Muted"}
-            </Text>
-          </Pressable>
+        <Pressable style={styles.railItem} onPress={toggleMic}>
+          <View
+            style={[
+              styles.railButton,
+              !micEnabled && styles.railButtonOff,
+            ]}
+          >
+            <Feather
+              name={micEnabled ? "mic" : "mic-off"}
+              size={22}
+              color={micEnabled ? C.white : C.orange}
+            />
+          </View>
+          <Text style={[styles.railLabel, !micEnabled && styles.railLabelOff]}>
+            {micEnabled ? "Mic" : "Muted"}
+          </Text>
+        </Pressable>
 
-          <Pressable style={styles.railItem} onPress={toggleCamera}>
-            <View
-              style={[
-                styles.railButton,
-                !cameraEnabled && styles.railButtonOff,
-              ]}
-            >
-              <Feather
-                name={cameraEnabled ? "video" : "video-off"}
-                size={22}
-                color={cameraEnabled ? C.white : C.orange}
-              />
-            </View>
-            <Text style={[styles.railLabel, !cameraEnabled && styles.railLabelOff]}>
-              {cameraEnabled ? "Camera" : "Cam off"}
-            </Text>
-          </Pressable>
+        <Pressable style={styles.railItem} onPress={toggleCamera}>
+          <View
+            style={[
+              styles.railButton,
+              !cameraEnabled && styles.railButtonOff,
+            ]}
+          >
+            <Feather
+              name={cameraEnabled ? "video" : "video-off"}
+              size={22}
+              color={cameraEnabled ? C.white : C.orange}
+            />
+          </View>
+          <Text style={[styles.railLabel, !cameraEnabled && styles.railLabelOff]}>
+            {cameraEnabled ? "Camera" : "Cam off"}
+          </Text>
+        </Pressable>
 
-          <Pressable style={styles.railItem} onPress={() => setShowMore(true)}>
-            <View style={styles.railButton}>
-              <Feather name="more-horizontal" size={24} color={C.white} />
-            </View>
-            <Text style={styles.railLabel}>More</Text>
-          </Pressable>
-        </View>
-      )}
+        <Pressable style={styles.railItem} onPress={() => setShowMore(true)}>
+          <View style={styles.railButton}>
+            <Feather name="more-horizontal" size={24} color={C.white} />
+          </View>
+          <Text style={styles.railLabel}>More</Text>
+        </Pressable>
+      </View>
 
-      <KeyboardAvoidingView
-        style={[styles.bottomLayer, { bottom: kbLift }]}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        keyboardVerticalOffset={0}
+      <Animated.View
+        style={[
+          styles.bottomLayer,
+          { transform: [{ translateY }] },
+        ]}
+        pointerEvents="box-none"
       >
         <View
           style={[
             styles.bottomContent,
-            { paddingBottom: Math.max(insets.bottom, 12) + 8 },
+            {
+              paddingBottom: keyboardOpen
+                ? Math.max(8, insets.bottom + 4)
+                : Math.max(insets.bottom, 12) + 8,
+            },
           ]}
         >
           {!keyboardOpen && (
@@ -798,7 +925,12 @@ function CreatorRoom({
             </View>
           )}
 
-          <View style={styles.chatArea}>
+          <View
+            style={[
+              styles.chatArea,
+              { paddingRight: 64 },
+            ]}
+          >
             <View style={styles.chatHeading}>
               <Text style={styles.chatHeadingText}>Live chat</Text>
               <Text style={styles.chatMessageCount}>
@@ -833,16 +965,29 @@ function CreatorRoom({
             />
           </View>
 
-          <View ref={composerRef} collapsable={false} style={styles.composerRow}>
+          <View
+            style={[
+              styles.composerRow,
+              { paddingRight: 64 },
+            ]}
+          >
             <TextInput
+              ref={inputRef}
               value={message}
               onChangeText={setMessage}
               placeholder="Reply to chat..."
-              placeholderTextColor="#85878D"
-              style={styles.chatInput}
+              placeholderTextColor={C.muted}
+              style={[
+                styles.chatInput,
+                keyboardOpen && styles.chatInputFocused,
+              ]}
               maxLength={500}
               returnKeyType="send"
+              blurOnSubmit={false}
+              textAlignVertical="center"
               onSubmitEditing={sendMessage}
+              selectionColor={C.orange}
+              underlineColorAndroid="transparent"
             />
 
             <Pressable
@@ -861,7 +1006,7 @@ function CreatorRoom({
             </Pressable>
           </View>
         </View>
-      </KeyboardAvoidingView>
+      </Animated.View>
 
       <Modal
         visible={showViewers}
@@ -884,7 +1029,7 @@ function CreatorRoom({
               <View>
                 <Text style={styles.sheetTitle}>Live viewers</Text>
                 <Text style={styles.sheetSubtitle}>
-                  {viewerCount} connected
+                  {viewerCount} connected · {likeCount} likes
                 </Text>
               </View>
               <Pressable
@@ -998,7 +1143,7 @@ function CreatorRoom({
 }
 
 /* ------------------------------------------------------------------ */
-/*  Screen                                                             */
+/* Screen                                                              */
 /* ------------------------------------------------------------------ */
 
 export default function BroadcastScreen() {
@@ -1012,8 +1157,10 @@ export default function BroadcastScreen() {
   const [loading, setLoading] = useState(true);
   const [ending, setEnding] = useState(false);
   const [connectionError, setConnectionError] = useState("");
+  const [connectionStatus, setConnectionStatus] = useState<
+    "connecting" | "connected" | "reconnecting" | "error"
+  >("connecting");
 
-  // Synchronous guard prevents duplicate end requests before React rerenders.
   const endingRef = useRef(false);
 
   const title =
@@ -1149,7 +1296,9 @@ export default function BroadcastScreen() {
           <Feather name="video-off" size={30} color={C.orange} />
         </View>
         <Text style={styles.errorTitle}>Broadcast unavailable</Text>
-        <Text style={styles.errorText}>{connectionError}</Text>
+        <Text style={styles.errorText}>
+          {connectionError || "Your broadcast session could not be loaded. Return to Go Live and resume it."}
+        </Text>
         <Pressable
           style={styles.returnButton}
           onPress={() => router.replace("/(tabs)/golive")}
@@ -1168,9 +1317,18 @@ export default function BroadcastScreen() {
         connect={true}
         audio={true}
         video={true}
+        onConnected={() => {
+          console.log("[EntStream Broadcast] LIVEKIT CONNECTED");
+          setConnectionStatus("connected");
+          setConnectionError("");
+        }}
+        onDisconnected={() => {
+          console.warn("[EntStream Broadcast] LIVEKIT DISCONNECTED");
+          setConnectionStatus("reconnecting");
+        }}
         onError={(error) => {
           console.error("[EntStream Broadcast] LiveKit error:", error);
-
+          setConnectionStatus("error");
           setConnectionError(
             error?.message || "The broadcast connection was interrupted."
           );
@@ -1182,6 +1340,8 @@ export default function BroadcastScreen() {
           usageId={session.usageId}
           onEnd={endBroadcast}
           ending={ending}
+          connectionStatus={connectionStatus}
+          connectionError={connectionError}
         />
       </LiveKitRoom>
     </View>
@@ -1189,7 +1349,7 @@ export default function BroadcastScreen() {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Styles                                                             */
+/* Styles                                                              */
 /* ------------------------------------------------------------------ */
 
 const styles = StyleSheet.create({
@@ -1203,42 +1363,42 @@ const styles = StyleSheet.create({
     backgroundColor: C.black,
     alignItems: "center",
     justifyContent: "center",
-    padding: 28,
+    padding: SPACING.xl,
   },
   loadingText: {
     color: C.muted,
     fontSize: 14,
-    marginTop: 16,
+    marginTop: SPACING.md,
   },
   errorIcon: {
     width: 76,
     height: 76,
-    borderRadius: 26,
+    borderRadius: RADIUS.lg,
     backgroundColor: C.panel,
     borderWidth: 1,
-    borderColor: "rgba(255,134,31,0.25)",
+    borderColor: `${COLORS.primary}40`,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 20,
+    marginBottom: SPACING.lg,
   },
   errorTitle: {
     color: C.white,
     fontSize: 21,
     fontWeight: "800",
-    marginBottom: 9,
+    marginBottom: SPACING.xs,
   },
   errorText: {
     color: C.muted,
     fontSize: 14,
     lineHeight: 21,
     textAlign: "center",
-    marginBottom: 25,
+    marginBottom: SPACING.lg,
   },
   returnButton: {
     backgroundColor: C.orange,
     borderRadius: 24,
-    paddingHorizontal: 28,
-    paddingVertical: 14,
+    paddingHorizontal: SPACING.xl,
+    paddingVertical: SPACING.sm,
   },
   returnButtonText: {
     color: C.black,
@@ -1248,32 +1408,50 @@ const styles = StyleSheet.create({
 
   cameraFallback: {
     flex: 1,
-    backgroundColor: "#0C0E12",
+    backgroundColor: C.black,
     justifyContent: "center",
     alignItems: "center",
-    padding: 30,
+    padding: SPACING.xl,
   },
   cameraFallbackIcon: {
     width: 82,
     height: 82,
-    borderRadius: 28,
+    borderRadius: RADIUS.lg,
     backgroundColor: C.panel,
     borderWidth: 1,
-    borderColor: "rgba(255,134,31,0.25)",
+    borderColor: `${COLORS.primary}40`,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 18,
+    marginBottom: SPACING.md,
   },
   cameraFallbackTitle: {
     color: C.white,
     fontSize: 17,
     fontWeight: "800",
-    marginBottom: 7,
+    marginBottom: SPACING.xs,
   },
   cameraFallbackText: {
     color: C.muted,
     fontSize: 13,
+    lineHeight: 20,
     textAlign: "center",
+    maxWidth: 300,
+  },
+  cameraRetryButton: {
+    marginTop: SPACING.lg,
+    height: 44,
+    paddingHorizontal: SPACING.lg,
+    borderRadius: 22,
+    backgroundColor: C.orange,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: SPACING.xs,
+  },
+  cameraRetryText: {
+    color: C.black,
+    fontSize: 13,
+    fontWeight: "800",
   },
   topGradient: {
     position: "absolute",
@@ -1321,13 +1499,16 @@ const styles = StyleSheet.create({
     borderRadius: 17,
     backgroundColor: C.glassStrong,
     borderWidth: 1,
-    borderColor: "rgba(54,211,153,0.40)",
+    borderColor: `${COLORS.success || "#36D399"}66`,
   },
   liveBadgeText: {
     color: C.white,
     fontSize: 11.5,
     fontWeight: "900",
     letterSpacing: 0.6,
+  },
+  liveBadgePending: {
+    borderColor: `${COLORS.primary}73`,
   },
   timerBadge: {
     height: 34,
@@ -1359,6 +1540,23 @@ const styles = StyleSheet.create({
     color: C.white,
     fontSize: 13,
     fontWeight: "800",
+  },
+  likeBadge: {
+    height: 34,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 10,
+    borderRadius: 17,
+    backgroundColor: C.glass,
+    borderWidth: 1,
+    borderColor: `${COLORS.primary}59`,
+  },
+  likeCount: {
+    color: C.white,
+    fontSize: 12,
+    fontWeight: "800",
+    fontVariant: ["tabular-nums"],
   },
   endButton: {
     height: 34,
@@ -1393,7 +1591,7 @@ const styles = StyleSheet.create({
     marginTop: 7,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 10,
+    borderRadius: RADIUS.md,
     backgroundColor: "rgba(255,255,255,0.14)",
   },
   streamCategory: {
@@ -1424,8 +1622,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   railButtonOff: {
-    backgroundColor: "rgba(255,134,31,0.22)",
-    borderColor: "rgba(255,134,31,0.65)",
+    backgroundColor: `${COLORS.primary}38`,
+    borderColor: `${COLORS.primary}a6`,
   },
   railLabel: {
     color: C.white,
@@ -1469,7 +1667,7 @@ const styles = StyleSheet.create({
     borderRadius: 17,
     backgroundColor: C.glassStrong,
     borderWidth: 1,
-    borderColor: "rgba(255,180,84,0.40)",
+    borderColor: `${COLORS.primary}66`,
   },
   billingIcon: {
     width: 22,
@@ -1494,7 +1692,7 @@ const styles = StyleSheet.create({
     borderRadius: 17,
     backgroundColor: C.glassStrong,
     borderWidth: 1,
-    borderColor: "rgba(255,180,84,0.45)",
+    borderColor: `${COLORS.primary}73`,
   },
   remainingMinutesText: {
     color: C.gold,
@@ -1504,6 +1702,9 @@ const styles = StyleSheet.create({
 
   chatArea: {
     paddingRight: 64,
+  },
+  chatAreaKeyboard: {
+    paddingRight: 0,
   },
   chatHeading: {
     flexDirection: "row",
@@ -1525,7 +1726,8 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   chatListCompact: {
-    maxHeight: 96,
+    maxHeight: 72,
+    marginBottom: 7,
   },
   chatListContent: {
     flexGrow: 1,
@@ -1537,7 +1739,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "flex-start",
     backgroundColor: "rgba(0,0,0,0.45)",
-    borderRadius: 16,
+    borderRadius: RADIUS.lg,
     paddingLeft: 6,
     paddingRight: 12,
     paddingVertical: 6,
@@ -1547,7 +1749,7 @@ const styles = StyleSheet.create({
     width: 26,
     height: 26,
     borderRadius: 13,
-    backgroundColor: "rgba(255,180,84,0.18)",
+    backgroundColor: `${COLORS.primary}2E`,
     alignItems: "center",
     justifyContent: "center",
     marginRight: 8,
@@ -1583,14 +1785,22 @@ const styles = StyleSheet.create({
   },
   chatInput: {
     flex: 1,
-    height: 50,
+    height: 52,
+    minHeight: 52,
     color: C.white,
-    fontSize: 14,
+    fontSize: 16,
     paddingHorizontal: 18,
-    borderRadius: 25,
-    backgroundColor: "rgba(255,255,255,0.14)",
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.18)",
+    paddingVertical: 0,
+    includeFontPadding: false,
+    textAlignVertical: "center",
+    borderRadius: 26,
+    backgroundColor: C.panel2,
+    borderWidth: 1.5,
+    borderColor: "rgba(255,255,255,0.28)",
+  },
+  chatInputFocused: {
+    backgroundColor: C.panel,
+    borderColor: C.gold,
   },
   sendButton: {
     width: 50,
@@ -1611,11 +1821,11 @@ const styles = StyleSheet.create({
   },
   sheet: {
     backgroundColor: C.panel,
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    paddingHorizontal: 20,
+    borderTopLeftRadius: RADIUS.lg,
+    borderTopRightRadius: RADIUS.lg,
+    paddingHorizontal: SPACING.lg,
     paddingTop: 10,
-    paddingBottom: 30,
+    paddingBottom: SPACING.xl,
     maxHeight: "72%",
   },
   sheetHandle: {
@@ -1624,13 +1834,13 @@ const styles = StyleSheet.create({
     borderRadius: 2,
     backgroundColor: "rgba(255,255,255,0.22)",
     alignSelf: "center",
-    marginBottom: 18,
+    marginBottom: SPACING.md,
   },
   sheetHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 16,
+    marginBottom: SPACING.md,
   },
   sheetTitle: {
     color: C.white,
@@ -1642,7 +1852,7 @@ const styles = StyleSheet.create({
     color: C.white,
     fontSize: 19,
     fontWeight: "800",
-    marginBottom: 10,
+    marginBottom: SPACING.sm,
   },
   sheetSubtitle: {
     color: C.muted,
@@ -1659,16 +1869,16 @@ const styles = StyleSheet.create({
   viewerRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 12,
+    paddingVertical: SPACING.sm,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: "rgba(255,255,255,0.10)",
-    gap: 12,
+    gap: SPACING.sm,
   },
   viewerAvatar: {
     width: 38,
     height: 38,
     borderRadius: 19,
-    backgroundColor: "rgba(255,180,84,0.16)",
+    backgroundColor: `${COLORS.primary}2E`,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1692,14 +1902,14 @@ const styles = StyleSheet.create({
   emptyViewers: {
     color: C.muted,
     textAlign: "center",
-    paddingVertical: 32,
+    paddingVertical: SPACING.xl,
     fontSize: 13,
   },
   menuRow: {
     minHeight: 60,
     flexDirection: "row",
     alignItems: "center",
-    gap: 14,
+    gap: SPACING.sm,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: "rgba(255,255,255,0.10)",
   },
@@ -1709,13 +1919,13 @@ const styles = StyleSheet.create({
   menuIcon: {
     width: 38,
     height: 38,
-    borderRadius: 13,
+    borderRadius: RADIUS.md,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: C.panel2,
   },
   menuIconDanger: {
-    backgroundColor: "rgba(255,134,31,0.14)",
+    backgroundColor: `${COLORS.primary}24`,
   },
   menuText: {
     flex: 1,

@@ -1,12 +1,9 @@
-
 import React, { useCallback, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  Image,
   Pressable,
   ScrollView,
-  StatusBar,
   StyleSheet,
   Text,
   View,
@@ -15,19 +12,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
 import { useFocusEffect, useRouter } from "expo-router";
 import { supabase } from "../../lib/supabase";
-
-const C = {
-  background: "#08090B",
-  surface: "#121316",
-  surfaceLight: "#191A1E",
-  border: "#25262B",
-  orange: "#FF861F",
-  orangeLight: "#FF9626",
-  white: "#FFFFFF",
-  text: "#E8E8EA",
-  muted: "#85858D",
-  green: "#35C982",
-};
+import { COLORS, RADIUS, SCREEN, SPACING, TYPOGRAPHY } from "../../theme";
+import Avatar from "../../components/ui/Avatar";
 
 type IconName = React.ComponentProps<typeof Feather>["name"];
 
@@ -57,7 +43,7 @@ function SettingRow({
       ]}
     >
       <View style={styles.rowIcon}>
-        <Feather name={icon} size={19} color={C.orangeLight} />
+        <Feather name={icon} size={18} color={COLORS.primary} />
       </View>
 
       <View style={styles.rowContent}>
@@ -65,7 +51,7 @@ function SettingRow({
         <Text style={styles.rowDescription}>{description}</Text>
       </View>
 
-      <Feather name="chevron-right" size={19} color="#696A72" />
+      <Feather name="chevron-right" size={18} color={COLORS.textTertiary} />
     </Pressable>
   );
 }
@@ -94,14 +80,12 @@ export default function SettingsScreen() {
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
-  const [avatarFailed, setAvatarFailed] = useState(false);
 
   const loadAccount = useCallback(async () => {
     try {
       setLoading(true);
 
       const { data, error } = await supabase.auth.getUser();
-
       if (error) throw error;
 
       const user = data.user;
@@ -111,7 +95,6 @@ export default function SettingsScreen() {
         setEmail("");
         setUsername("");
         setAvatarUrl(null);
-        setAvatarFailed(false);
         return;
       }
 
@@ -124,20 +107,13 @@ export default function SettingsScreen() {
         metadata.name ||
         metadata.username ||
         "Your account";
-
       let userName = metadata.username || "";
-
       let avatar =
         metadata.avatar_url ||
         metadata.picture ||
         metadata.profile_image_url ||
         metadata.photo_url ||
         null;
-
-      if (avatar && typeof avatar === "string") {
-        setAvatarUrl(avatar);
-        setAvatarFailed(false);
-      }
 
       const { data: profile, error: profileError } = await supabase
         .from("profiles")
@@ -155,7 +131,6 @@ export default function SettingsScreen() {
       if (profile) {
         name = profile.full_name || name;
         userName = profile.username || userName;
-
         avatar =
           profile.avatar_url ||
           profile.profile_image_url ||
@@ -172,26 +147,9 @@ export default function SettingsScreen() {
           ? avatar.trim()
           : null;
 
-      console.log("EntStream Settings avatar:", {
-        hasProfile: !!profile,
-        hasAvatar: !!validAvatar,
-        avatarSource: profile?.avatar_url
-          ? "profiles.avatar_url"
-          : profile?.profile_image_url
-            ? "profiles.profile_image_url"
-            : profile?.photo_url
-              ? "profiles.photo_url"
-              : metadata.avatar_url
-                ? "user_metadata.avatar_url"
-                : metadata.picture
-                  ? "user_metadata.picture"
-                  : "no avatar URL found",
-      });
-
       setFullName(name);
       setUsername(userName);
       setAvatarUrl(validAvatar);
-      setAvatarFailed(false);
     } catch (error: any) {
       console.warn(
         "Settings account loading error:",
@@ -219,37 +177,27 @@ export default function SettingsScreen() {
   const signOut = () => {
     if (signingOut) return;
 
-    Alert.alert(
-      "Log out",
-      "Are you sure you want to log out of EntStream?",
-      [
-        {
-          text: "Cancel",
-          style: "cancel",
+    Alert.alert("Log out", "Are you sure you want to log out of EntStream?", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Log out",
+        style: "destructive",
+        onPress: async () => {
+          setSigningOut(true);
+          try {
+            const { error } = await supabase.auth.signOut();
+            if (error) throw error;
+            router.replace("/welcome");
+          } catch (error: any) {
+            Alert.alert(
+              "Unable to log out",
+              error?.message || "Please try again."
+            );
+            setSigningOut(false);
+          }
         },
-        {
-          text: "Log out",
-          style: "destructive",
-          onPress: async () => {
-            setSigningOut(true);
-
-            try {
-              const { error } = await supabase.auth.signOut();
-
-              if (error) throw error;
-
-              router.replace("/welcome");
-            } catch (error: any) {
-              Alert.alert(
-                "Unable to log out",
-                error?.message || "Please try again."
-              );
-              setSigningOut(false);
-            }
-          },
-        },
-      ]
-    );
+      },
+    ]);
   };
 
   const showAbout = () => {
@@ -265,30 +213,20 @@ export default function SettingsScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      <StatusBar
-        barStyle="light-content"
-        backgroundColor={C.background}
-      />
-
+      {/* MINIMAL HEADER (Removed right-side icon) */}
       <View style={styles.header}>
         <Pressable
           onPress={goBack}
-          style={styles.backButton}
-          hitSlop={10}
+          style={styles.backBtn}
+          hitSlop={12}
         >
-          <Feather name="arrow-left" size={22} color={C.white} />
+          <Feather name="arrow-left" size={24} color={COLORS.textPrimary} />
         </Pressable>
 
-        <View style={styles.headerText}>
-          <Text style={styles.headerTitle}>Settings</Text>
-          <Text style={styles.headerSubtitle}>
-            Manage your EntStream experience
-          </Text>
-        </View>
+        <Text style={styles.headerTitle}>Settings</Text>
 
-        <View style={styles.headerMark}>
-          <Feather name="sliders" size={19} color={C.orangeLight} />
-        </View>
+        {/* Spacer to perfectly center the title */}
+        <View style={styles.headerSpacer} />
       </View>
 
       <ScrollView
@@ -296,6 +234,7 @@ export default function SettingsScreen() {
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
+        {/* --- ACCOUNT CARD (Threads / IG profile header) --- */}
         <Pressable
           onPress={() => router.push("/edit-profile")}
           style={({ pressed }) => [
@@ -303,50 +242,32 @@ export default function SettingsScreen() {
             pressed && styles.pressed,
           ]}
         >
-          <View style={styles.avatar}>
-            {avatarUrl && !avatarFailed ? (
-              <Image
-                key={avatarUrl}
-                source={{ uri: avatarUrl }}
-                style={styles.avatarImage}
-                resizeMode="cover"
-                onLoad={() => setAvatarFailed(false)}
-                onError={(event) => {
-                  console.warn(
-                    "Settings avatar image failed to load:",
-                    event.nativeEvent.error
-                  );
-                  setAvatarFailed(true);
-                }}
-              />
-            ) : (
-              <Feather
-                name="user"
-                size={27}
-                color={C.orangeLight}
-              />
-            )}
-
+          <View style={styles.avatarWrap}>
+            <Avatar
+              name={fullName}
+              uri={avatarUrl}
+              size={60}
+              borderWidth={3}
+              borderColor={COLORS.background}
+            />
             <View style={styles.avatarEdit}>
-              <Feather name="edit-2" size={10} color={C.background} />
+              <Feather name="edit-2" size={10} color={COLORS.textInverse} />
             </View>
           </View>
 
           <View style={styles.accountInfo}>
             {loading ? (
-              <ActivityIndicator color={C.orange} size="small" />
+              <ActivityIndicator color={COLORS.primary} size="small" />
             ) : (
               <>
                 <Text style={styles.accountName} numberOfLines={1}>
                   {fullName}
                 </Text>
-
                 {displayUsername ? (
                   <Text style={styles.accountUsername} numberOfLines={1}>
                     {displayUsername}
                   </Text>
                 ) : null}
-
                 <Text style={styles.accountEmail} numberOfLines={1}>
                   {email}
                 </Text>
@@ -356,11 +277,7 @@ export default function SettingsScreen() {
 
           <View style={styles.editProfile}>
             <Text style={styles.editProfileText}>Edit</Text>
-            <Feather
-              name="chevron-right"
-              size={15}
-              color={C.orangeLight}
-            />
+            <Feather name="chevron-right" size={15} color={COLORS.primary} />
           </View>
         </Pressable>
 
@@ -371,21 +288,18 @@ export default function SettingsScreen() {
             description="Your name, username and profile photo"
             onPress={() => router.push("/edit-profile")}
           />
-
           <SettingRow
             icon="clock"
             title="Minute Wallet"
             description="Manage your shared watching and broadcasting minutes"
             onPress={() => router.push("/wallet")}
           />
-
           <SettingRow
             icon="trending-up"
             title="Creator Earnings"
             description="View earnings from paid viewer minutes"
             onPress={() => router.push("/earnings")}
           />
-
           <SettingRow
             icon="download"
             title="Withdraw Earnings"
@@ -427,7 +341,6 @@ export default function SettingsScreen() {
               )
             }
           />
-
           <SettingRow
             icon="info"
             title="About EntStream"
@@ -437,6 +350,7 @@ export default function SettingsScreen() {
           />
         </Section>
 
+        {/* --- LOGOUT --- */}
         <Pressable
           onPress={signOut}
           disabled={signingOut}
@@ -447,15 +361,10 @@ export default function SettingsScreen() {
           ]}
         >
           {signingOut ? (
-            <ActivityIndicator color={C.orangeLight} />
+            <ActivityIndicator color={COLORS.danger} />
           ) : (
-            <Feather
-              name="log-out"
-              size={19}
-              color={C.orangeLight}
-            />
+            <Feather name="log-out" size={18} color={COLORS.danger} />
           )}
-
           <Text style={styles.logoutText}>
             {signingOut ? "Logging out..." : "Log out"}
           </Text>
@@ -466,7 +375,6 @@ export default function SettingsScreen() {
             <View style={styles.footerDot} />
             <Text style={styles.footerName}>ENTSTREAM</Text>
           </View>
-
           <Text style={styles.footerVersion}>Version 1.0.0</Text>
           <Text style={styles.footerCopyright}>
             Connect. Broadcast. Experience.
@@ -478,82 +386,50 @@ export default function SettingsScreen() {
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: C.background,
-  },
+  safeArea: { flex: 1, backgroundColor: COLORS.background },
+
+  // HEADER
   header: {
-    minHeight: 70,
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 19,
-    borderBottomWidth: 1,
-    borderBottomColor: "#17181B",
+    justifyContent: "space-between",
+    paddingHorizontal: SCREEN.paddingX,
+    paddingVertical: SPACING.md,
   },
-  backButton: {
-    width: 39,
-    height: 39,
-    borderRadius: 13,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: C.surfaceLight,
-  },
-  headerText: {
-    flex: 1,
-    marginLeft: 13,
+  backBtn: {
+    padding: 4,
+    marginLeft: -4, // Optical alignment
   },
   headerTitle: {
-    color: C.white,
-    fontSize: 21,
-    fontWeight: "800",
-    letterSpacing: -0.5,
+    ...TYPOGRAPHY.h2,
+    fontSize: 22,
+    color: COLORS.textPrimary,
+    letterSpacing: -0.6,
   },
-  headerSubtitle: {
-    color: C.muted,
-    fontSize: 11,
-    marginTop: 3,
+  headerSpacer: {
+    width: 30, // Matches the back button width to center the title
   },
-  headerMark: {
-    width: 39,
-    height: 39,
-    borderRadius: 13,
-    backgroundColor: "#281B12",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  scroll: {
-    flex: 1,
-  },
+
+  scroll: { flex: 1 },
   content: {
-    paddingHorizontal: 17,
-    paddingTop: 19,
-    paddingBottom: 35,
+    paddingHorizontal: SCREEN.paddingX,
+    paddingTop: SPACING.sm,
+    paddingBottom: SPACING.xxl,
   },
+
+  // --- ACCOUNT CARD ---
   accountCard: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: C.surface,
-    borderRadius: 18,
+    padding: SPACING.md,
+    marginBottom: SPACING.xl,
+    borderRadius: RADIUS.lg,
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: "#30251D",
-    padding: 15,
-    marginBottom: 27,
+    borderColor: COLORS.border,
   },
-  avatar: {
-    width: 57,
-    height: 57,
-    borderRadius: 29,
-    backgroundColor: "#302013",
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
-    borderColor: "#68401F",
-    overflow: "visible",
-  },
-  avatarImage: {
-    width: 55,
-    height: 55,
-    borderRadius: 28,
+  avatarWrap: {
+    position: "relative",
   },
   avatarEdit: {
     position: "absolute",
@@ -561,30 +437,30 @@ const styles = StyleSheet.create({
     bottom: -2,
     width: 20,
     height: 20,
-    borderRadius: 10,
-    backgroundColor: C.orangeLight,
+    borderRadius: 999,
+    backgroundColor: COLORS.primary,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 2,
-    borderColor: C.surface,
+    borderColor: COLORS.background,
   },
   accountInfo: {
     flex: 1,
-    marginLeft: 13,
+    marginLeft: SPACING.md,
     minWidth: 0,
   },
   accountName: {
-    color: C.white,
+    color: COLORS.textPrimary,
     fontSize: 15,
     fontWeight: "800",
   },
   accountUsername: {
-    color: C.orangeLight,
+    color: COLORS.primary,
     fontSize: 11,
     marginTop: 3,
   },
   accountEmail: {
-    color: C.muted,
+    color: COLORS.textTertiary,
     fontSize: 11,
     marginTop: 4,
   },
@@ -592,117 +468,117 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 2,
-    marginLeft: 7,
+    marginLeft: SPACING.sm,
   },
   editProfileText: {
-    color: C.orangeLight,
+    color: COLORS.primary,
     fontSize: 12,
     fontWeight: "700",
   },
+
+  // --- SECTIONS / ROWS ---
   section: {
-    marginBottom: 24,
+    marginBottom: SPACING.lg,
   },
   sectionTitle: {
-    color: "#96969D",
-    fontSize: 10,
+    color: COLORS.textTertiary,
+    fontSize: 11,
     fontWeight: "800",
-    letterSpacing: 1.5,
-    marginBottom: 10,
+    letterSpacing: 1.2,
+    marginBottom: SPACING.sm,
     marginLeft: 3,
   },
   sectionCard: {
-    backgroundColor: C.surface,
-    borderRadius: 16,
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.lg,
     borderWidth: 1,
-    borderColor: C.border,
-    paddingHorizontal: 13,
+    borderColor: COLORS.border,
+    overflow: "hidden",
   },
   settingRow: {
-    minHeight: 73,
+    minHeight: 70,
     flexDirection: "row",
     alignItems: "center",
     borderBottomWidth: 1,
-    borderBottomColor: "#25262A",
-    paddingVertical: 11,
+    borderBottomColor: COLORS.border,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
   },
   settingRowLast: {
     borderBottomWidth: 0,
   },
   rowIcon: {
-    width: 39,
-    height: 39,
-    borderRadius: 12,
-    backgroundColor: "#292017",
+    width: 38,
+    height: 38,
+    borderRadius: RADIUS.md,
+    backgroundColor: `${COLORS.primary}18`,
     alignItems: "center",
     justifyContent: "center",
-    marginRight: 12,
+    marginRight: SPACING.md,
   },
-  rowContent: {
-    flex: 1,
-    minWidth: 0,
-  },
+  rowContent: { flex: 1, minWidth: 0 },
   rowTitle: {
-    color: C.text,
+    color: COLORS.textPrimary,
     fontSize: 13,
     fontWeight: "700",
   },
   rowDescription: {
-    color: C.muted,
+    color: COLORS.textTertiary,
     fontSize: 10,
     marginTop: 5,
   },
-  pressed: {
-    opacity: 0.68,
-  },
+  pressed: { opacity: 0.68 },
+
+  // --- LOGOUT ---
   logoutButton: {
-    minHeight: 54,
-    borderRadius: 15,
-    backgroundColor: "#21180F",
-    borderWidth: 1,
-    borderColor: "#53341D",
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 10,
-    marginTop: 2,
+    gap: SPACING.sm,
+    marginTop: SPACING.sm,
+    minHeight: 52,
+    borderRadius: RADIUS.md,
+    backgroundColor: "rgba(255,100,100,0.1)",
+    borderWidth: 1,
+    borderColor: "rgba(255,100,100,0.25)",
   },
   logoutText: {
-    color: C.orangeLight,
+    color: COLORS.danger,
     fontSize: 14,
     fontWeight: "800",
   },
-  disabled: {
-    opacity: 0.6,
-  },
+  disabled: { opacity: 0.6 },
+
+  // --- FOOTER ---
   footer: {
     alignItems: "center",
-    paddingTop: 29,
-    paddingBottom: 12,
+    paddingTop: SPACING.xl,
+    paddingBottom: SPACING.md,
   },
   footerBrand: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 7,
+    gap: SPACING.xs,
   },
   footerDot: {
     width: 7,
     height: 7,
     borderRadius: 4,
-    backgroundColor: C.orangeLight,
+    backgroundColor: COLORS.primary,
   },
   footerName: {
-    color: "#D9D9DC",
+    color: COLORS.textSecondary,
     fontSize: 11,
     fontWeight: "900",
     letterSpacing: 2,
   },
   footerVersion: {
-    color: "#77777F",
+    color: COLORS.textTertiary,
     fontSize: 10,
-    marginTop: 8,
+    marginTop: SPACING.sm,
   },
   footerCopyright: {
-    color: "#5F6067",
+    color: COLORS.textTertiary,
     fontSize: 10,
     marginTop: 5,
   },

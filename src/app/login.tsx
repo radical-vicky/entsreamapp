@@ -1,19 +1,21 @@
-﻿
-import { useState } from 'react';
+﻿import { useState, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  TouchableOpacity,
+  Pressable,
   Image,
   ScrollView,
   KeyboardAvoidingView,
   Platform,
-  ActivityIndicator,
+  TextInput,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { COLORS, SPACING } from '../theme';
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
+import { COLORS, RADIUS, SCREEN, SPACING, TYPOGRAPHY } from '../theme';
 import CustomButton from '../components/CustomButton';
 import CustomInput from '../components/CustomInput';
 import SocialButtons from '../components/SocialButtons';
@@ -92,11 +94,15 @@ export default function LoginScreen() {
   const router = useRouter();
   const { newUser } = useLocalSearchParams();
   const { showAlert } = useAlert();
+  const insets = useSafeAreaInsets();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  const passwordRef = useRef<TextInput>(null);
+  const scrollRef = useRef<ScrollView>(null);
 
   const handleLogin = async () => {
     if (loading) return;
@@ -132,7 +138,7 @@ export default function LoginScreen() {
           type: 'success',
           title:
             newUser === 'true'
-              ? 'Welcome to Ent Stream'
+              ? 'Welcome to EntStream'
               : 'Welcome back',
           message:
             newUser === 'true'
@@ -164,18 +170,32 @@ export default function LoginScreen() {
     }
   };
 
+  const scrollToButton = () => {
+    // After keyboard opens, nudge the scroll view down so the Log in button
+    // sits above the keyboard.
+    setTimeout(() => {
+      scrollRef.current?.scrollToEnd({ animated: true });
+    }, 200);
+  };
+
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
       <KeyboardAvoidingView
-        style={{ flex: 1 }}
+        style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top : 0}
       >
         <ScrollView
-          contentContainerStyle={styles.scrollContent}
+          ref={scrollRef}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: insets.bottom + SPACING.lg },
+          ]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
         >
-          <View style={styles.logoContainer}>
+          <View style={styles.header}>
             <Image
               source={require('../../assets/images/splash-icon.png')}
               style={styles.logo}
@@ -183,76 +203,75 @@ export default function LoginScreen() {
             />
 
             <Text style={styles.title}>Welcome back</Text>
-
-            <Text style={styles.subtitle}>
-              Login to continue watching
-            </Text>
+            <Text style={styles.subtitle}>Log in to continue</Text>
           </View>
 
           <CustomInput
-            label="Email or phone"
+            label="Email"
             placeholder="you@example.com"
             value={email}
             onChangeText={setEmail}
             keyboardType="email-address"
+            autoCapitalize="none"
+            autoComplete="email"
+            textContentType="emailAddress"
+            returnKeyType="next"
+            onSubmitEditing={() => passwordRef.current?.focus()}
             error={errors.email}
           />
 
           <CustomInput
+            ref={passwordRef}
             label="Password"
             placeholder="Enter password"
             value={password}
             onChangeText={setPassword}
-            secureTextEntry
+            isPassword
+            autoComplete="password"
+            textContentType="password"
+            returnKeyType="go"
+            onSubmitEditing={handleLogin}
+            onFocus={scrollToButton}
             error={errors.password}
           />
 
-          <TouchableOpacity
-            style={styles.forgotPassword}
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel="Forgot password"
             onPress={() => router.push('/forgot-password')}
+            style={styles.forgotPassword}
+            hitSlop={8}
           >
-            <Text style={styles.forgotText}>
-              Forgot password?
-            </Text>
-          </TouchableOpacity>
+            <Text style={styles.forgotText}>Forgot password?</Text>
+          </Pressable>
 
-          {loading ? (
-            <ActivityIndicator
-              size="large"
-              color="#FF7A00"
-              style={{ marginVertical: 16 }}
-            />
-          ) : (
-            <CustomButton
-              title="Login"
-              onPress={handleLogin}
-            />
-          )}
+          <CustomButton
+            title="Log in"
+            onPress={handleLogin}
+            variant="primary"
+            size="lg"
+            loading={loading}
+            disabled={loading}
+          />
 
-          <View style={styles.dividerContainer}>
-            <View style={styles.line} />
-
-            <Text style={styles.dividerText}>
-              or continue with
-            </Text>
-
-            <View style={styles.line} />
+          <View style={styles.divider}>
+            <View style={styles.dividerLine} />
+            <Text style={styles.dividerText}>or continue with</Text>
+            <View style={styles.dividerLine} />
           </View>
 
           <SocialButtons />
 
           <View style={styles.footer}>
-            <Text style={styles.footerText}>
-              Don't have an account?{' '}
-            </Text>
-
-            <TouchableOpacity
+            <Text style={styles.footerText}>Don't have an account? </Text>
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel="Sign up for a new account"
               onPress={() => router.push('/register')}
+              hitSlop={8}
             >
-              <Text style={styles.linkText}>
-                Sign up
-              </Text>
-            </TouchableOpacity>
+              <Text style={styles.footerLink}>Sign up</Text>
+            </Pressable>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -265,82 +284,74 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: COLORS.background,
   },
-
+  flex: {
+    flex: 1,
+  },
   scrollContent: {
     flexGrow: 1,
-    padding: SPACING.lg,
-    paddingTop: SPACING.xl,
-    width: '100%',
+    paddingHorizontal: SCREEN.paddingX,
+    paddingTop: SPACING.lg,
   },
-
-  logoContainer: {
+  header: {
     alignItems: 'center',
+    marginTop: SPACING.md,
     marginBottom: SPACING.lg,
-    marginTop: SPACING.lg,
   },
-
   logo: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
+    width: 64,
+    height: 64,
+    borderRadius: RADIUS.pill,
     marginBottom: SPACING.sm,
-    backgroundColor: '#1A1A1A',
+    backgroundColor: COLORS.surface,
   },
-
   title: {
-    fontSize: 24,
-    fontWeight: 'bold',
+    ...TYPOGRAPHY.h1,
     color: COLORS.textPrimary,
     marginBottom: SPACING.xs,
   },
-
   subtitle: {
-    fontSize: 14,
+    ...TYPOGRAPHY.body,
     color: COLORS.textSecondary,
   },
-
   forgotPassword: {
     alignSelf: 'flex-end',
-    marginBottom: SPACING.lg,
+    marginTop: -SPACING.sm,
+    marginBottom: SPACING.md,
   },
-
   forgotText: {
-    color: COLORS.primary,
-    fontSize: 12,
+    ...TYPOGRAPHY.bodySm,
+    color: COLORS.textSecondary,
+    fontWeight: '600',
   },
-
-  dividerContainer: {
+  divider: {
     flexDirection: 'row',
     alignItems: 'center',
     marginVertical: SPACING.lg,
   },
-
-  line: {
+  dividerLine: {
     flex: 1,
     height: 1,
-    backgroundColor: COLORS.border,
+    backgroundColor: COLORS.borderSubtle,
   },
-
   dividerText: {
-    color: COLORS.textSecondary,
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textTertiary,
     paddingHorizontal: SPACING.md,
-    fontSize: 12,
   },
-
   footer: {
     flexDirection: 'row',
     justifyContent: 'center',
+    flexWrap: 'wrap',
     marginTop: 'auto',
     paddingTop: SPACING.xl,
-    paddingBottom: SPACING.lg,
   },
-
   footerText: {
+    ...TYPOGRAPHY.bodySm,
     color: COLORS.textSecondary,
   },
-
-  linkText: {
+  footerLink: {
+    ...TYPOGRAPHY.bodySm,
     color: COLORS.primary,
-    fontWeight: 'bold',
+    fontWeight: '700',
   },
 });

@@ -59,7 +59,8 @@
             "enablePngCrunchInReleaseBuilds": false
           }
         }
-      ]
+      ],
+      "expo-video"
     ],
     "experiments": {
       "typedRoutes": true,

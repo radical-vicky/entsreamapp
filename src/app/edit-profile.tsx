@@ -13,24 +13,14 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 
 import { supabase } from "../lib/supabase";
-
-const C = {
-  bg: "#08090B",
-  surface: "#111318",
-  input: "#17191E",
-  border: "#292C33",
-  orange: "#FF9626",
-  text: "#FFFFFF",
-  muted: "#92959E",
-  green: "#35C987",
-  danger: "#FF6464",
-};
+import { COLORS, RADIUS, SCREEN, SPACING, TYPOGRAPHY } from "../theme";
+import Avatar from "../components/ui/Avatar";
 
 type ImageKind = "avatar" | "cover";
 
@@ -66,60 +56,60 @@ const EMPTY_FORM: ProfileForm = {
   youtubeUrl: "",
 };
 
+const ProfileField = React.memo(
+  ({
+    label,
+    value,
+    onChangeText,
+    placeholder,
+    multiline = false,
+    maxLength,
+    keyboardType,
+    autoCapitalize = "none",
+    helper,
+  }: {
+    label: string;
+    value: string;
+    onChangeText: (value: string) => void;
+    placeholder: string;
+    multiline?: boolean;
+    maxLength?: number;
+    keyboardType?: "default" | "email-address" | "phone-pad" | "url";
+    autoCapitalize?: "none" | "sentences" | "words";
+    helper?: string;
+  }) => (
+    <View style={styles.field}>
+      <View style={styles.fieldLabelRow}>
+        <Text style={styles.fieldLabel}>{label}</Text>
+        {maxLength ? (
+          <Text style={styles.counter}>
+            {value.length}/{maxLength}
+          </Text>
+        ) : null}
+      </View>
 
-const ProfileField = React.memo(({
-  label,
-  value,
-  onChangeText,
-  placeholder,
-  multiline = false,
-  maxLength,
-  keyboardType,
-  autoCapitalize = "none",
-  helper,
-}: {
-  label: string;
-  value: string;
-  onChangeText: (value: string) => void;
-  placeholder: string;
-  multiline?: boolean;
-  maxLength?: number;
-  keyboardType?: "default" | "email-address" | "phone-pad" | "url";
-  autoCapitalize?: "none" | "sentences" | "words";
-  helper?: string;
-}) => (
-  <View style={styles.field}>
-    <View style={styles.fieldLabelRow}>
-      <Text style={styles.fieldLabel}>{label}</Text>
-      {maxLength ? (
-        <Text style={styles.counter}>
-          {value.length}/{maxLength}
-        </Text>
-      ) : null}
+      <TextInput
+        value={value}
+        onChangeText={onChangeText}
+        placeholder={placeholder}
+        placeholderTextColor={COLORS.textTertiary}
+        style={[styles.input, multiline && styles.multilineInput]}
+        multiline={multiline}
+        maxLength={maxLength}
+        keyboardType={keyboardType || "default"}
+        autoCapitalize={autoCapitalize}
+        autoCorrect={false}
+        selectionColor={COLORS.primary}
+      />
+
+      {helper ? <Text style={styles.helper}>{helper}</Text> : null}
     </View>
+  )
+);
 
-    <TextInput
-      value={value}
-      onChangeText={onChangeText}
-      placeholder={placeholder}
-      placeholderTextColor="#686C75"
-      style={[
-        styles.input,
-        multiline && styles.multilineInput,
-      ]}
-      multiline={multiline}
-      maxLength={maxLength}
-      keyboardType={keyboardType || "default"}
-      autoCapitalize={autoCapitalize}
-      autoCorrect={false}
-      selectionColor={C.orange}
-    />
-
-    {helper ? <Text style={styles.helper}>{helper}</Text> : null}
-  </View>
-));
 export default function EditProfileScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   const [form, setForm] = useState<ProfileForm>(EMPTY_FORM);
   const [userId, setUserId] = useState("");
@@ -219,8 +209,7 @@ export default function EditProfileScreen() {
 
   const pickImage = async (kind: ImageKind) => {
     try {
-      const permission =
-        await ImagePicker.requestMediaLibraryPermissionsAsync();
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
 
       if (!permission.granted) {
         Alert.alert(
@@ -241,10 +230,7 @@ export default function EditProfileScreen() {
       const asset = result.assets[0];
 
       if (asset.fileSize && asset.fileSize > 5 * 1024 * 1024) {
-        Alert.alert(
-          "Image too large",
-          "Choose an image smaller than 5 MB."
-        );
+        Alert.alert("Image too large", "Choose an image smaller than 5 MB.");
         return;
       }
 
@@ -431,7 +417,10 @@ export default function EditProfileScreen() {
       });
 
       if (metadataError) {
-        console.warn("Profile saved, but Auth metadata sync failed:", metadataError.message);
+        console.warn(
+          "Profile saved, but Auth metadata sync failed:",
+          metadataError.message
+        );
       }
 
       const savedForm: ProfileForm = {
@@ -452,14 +441,10 @@ export default function EditProfileScreen() {
       setInitialSnapshot(JSON.stringify(savedForm));
 
       Alert.alert("Profile updated", "Your changes have been saved.", [
-        {
-          text: "Done",
-          onPress: () => router.back(),
-        },
+        { text: "Done", onPress: () => router.back() },
       ]);
     } catch (error: any) {
       setUploading(false);
-
       Alert.alert(
         "Could not save profile",
         error?.message || "Something went wrong. Please try again."
@@ -489,11 +474,11 @@ export default function EditProfileScreen() {
     );
   };
 
-  const avatarSource = pendingAvatar?.uri ||
-    (!removeAvatar ? form.avatarUrl : null);
+  const avatarSource =
+    pendingAvatar?.uri || (!removeAvatar ? form.avatarUrl : null);
 
-  const coverSource = pendingCover?.uri ||
-    (!removeCover ? form.coverUrl : null);
+  const coverSource =
+    pendingCover?.uri || (!removeCover ? form.coverUrl : null);
 
   const initials =
     form.fullName
@@ -508,7 +493,7 @@ export default function EditProfileScreen() {
       <SafeAreaView style={styles.container} edges={["top"]}>
         <StatusBar barStyle="light-content" />
         <View style={styles.loading}>
-          <ActivityIndicator color={C.orange} size="large" />
+          <ActivityIndicator color={COLORS.primary} size="large" />
           <Text style={styles.loadingText}>Loading your profile...</Text>
         </View>
       </SafeAreaView>
@@ -520,18 +505,11 @@ export default function EditProfileScreen() {
       <StatusBar barStyle="light-content" />
 
       <View style={styles.header}>
-        <Pressable
-          onPress={confirmDiscard}
-          hitSlop={12}
-          style={styles.headerButton}
-        >
-          <Feather name="arrow-left" size={22} color={C.text} />
+        <Pressable onPress={confirmDiscard} hitSlop={12} style={styles.backBtn}>
+          <Feather name="arrow-left" size={24} color={COLORS.textPrimary} />
         </Pressable>
 
-        <View style={styles.headerTitleWrap}>
-          <Text style={styles.headerTitle}>Edit profile</Text>
-          <Text style={styles.headerSubtitle}>Manage your public identity</Text>
-        </View>
+        <Text style={styles.headerTitle}>Edit profile</Text>
 
         <Pressable
           onPress={handleSave}
@@ -555,7 +533,10 @@ export default function EditProfileScreen() {
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="always"
           keyboardDismissMode="none"
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: insets.bottom + 96 },
+          ]}
         >
           <View style={styles.sectionHeading}>
             <Text style={styles.sectionTitle}>PROFILE APPEARANCE</Text>
@@ -567,11 +548,11 @@ export default function EditProfileScreen() {
               <Image
                 source={{ uri: coverSource }}
                 style={styles.coverImage}
-                resizeMode="contain"
+                resizeMode="cover"
               />
             ) : (
               <View style={styles.coverPlaceholder}>
-                <Feather name="image" size={30} color="#656A74" />
+                <Feather name="image" size={30} color={COLORS.textTertiary} />
                 <Text style={styles.placeholderTitle}>Add a cover photo</Text>
                 <Text style={styles.placeholderSubtitle}>
                   Choose an image for the top of your profile
@@ -584,7 +565,7 @@ export default function EditProfileScreen() {
                 style={styles.imageAction}
                 onPress={() => pickImage("cover")}
               >
-                <Feather name="camera" size={15} color={C.text} />
+                <Feather name="camera" size={15} color={COLORS.textPrimary} />
                 <Text style={styles.imageActionText}>
                   {coverSource ? "Change cover" : "Add cover"}
                 </Text>
@@ -598,7 +579,7 @@ export default function EditProfileScreen() {
                     setRemoveCover(true);
                   }}
                 >
-                  <Feather name="trash-2" size={15} color={C.text} />
+                  <Feather name="trash-2" size={15} color={COLORS.textPrimary} />
                 </Pressable>
               ) : null}
             </View>
@@ -606,17 +587,15 @@ export default function EditProfileScreen() {
 
           <View style={styles.avatarRow}>
             <View style={styles.avatarPreview}>
-              {avatarSource ? (
-                <Image
-                  source={{ uri: avatarSource }}
-                  style={styles.avatarImage}
-                />
-              ) : (
-                <Text style={styles.avatarInitials}>{initials}</Text>
-              )}
-
+              <Avatar
+                name={initials}
+                uri={avatarSource}
+                size={78}
+                borderWidth={2}
+                borderColor={COLORS.primary}
+              />
               <View style={styles.avatarCamera}>
-                <Feather name="camera" size={13} color="#08090B" />
+                <Feather name="camera" size={12} color={COLORS.textInverse} />
               </View>
             </View>
 
@@ -695,7 +674,7 @@ export default function EditProfileScreen() {
               <Text style={styles.emailText}>
                 {form.email || "No email address"}
               </Text>
-              <Feather name="lock" size={16} color={C.muted} />
+              <Feather name="lock" size={16} color={COLORS.textTertiary} />
             </View>
             <Text style={styles.helper}>
               Your email is managed through your account settings.
@@ -713,7 +692,7 @@ export default function EditProfileScreen() {
 
           <View style={styles.socialField}>
             <View style={styles.socialIcon}>
-              <Feather name="instagram" size={19} color={C.orange} />
+              <Feather name="instagram" size={18} color={COLORS.primary} />
             </View>
             <View style={styles.socialInputWrap}>
               <Text style={styles.fieldLabel}>INSTAGRAM</Text>
@@ -721,7 +700,7 @@ export default function EditProfileScreen() {
                 value={form.instagramUrl}
                 onChangeText={(value) => update("instagramUrl", value)}
                 placeholder="https://instagram.com/username"
-                placeholderTextColor="#686C75"
+                placeholderTextColor={COLORS.textTertiary}
                 style={styles.socialInput}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -732,7 +711,7 @@ export default function EditProfileScreen() {
 
           <View style={styles.socialField}>
             <View style={styles.socialIcon}>
-              <Feather name="music" size={19} color={C.orange} />
+              <Feather name="music" size={18} color={COLORS.primary} />
             </View>
             <View style={styles.socialInputWrap}>
               <Text style={styles.fieldLabel}>TIKTOK</Text>
@@ -740,7 +719,7 @@ export default function EditProfileScreen() {
                 value={form.tiktokUrl}
                 onChangeText={(value) => update("tiktokUrl", value)}
                 placeholder="https://tiktok.com/@username"
-                placeholderTextColor="#686C75"
+                placeholderTextColor={COLORS.textTertiary}
                 style={styles.socialInput}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -751,7 +730,7 @@ export default function EditProfileScreen() {
 
           <View style={styles.socialField}>
             <View style={styles.socialIcon}>
-              <Feather name="youtube" size={19} color={C.orange} />
+              <Feather name="youtube" size={18} color={COLORS.primary} />
             </View>
             <View style={styles.socialInputWrap}>
               <Text style={styles.fieldLabel}>YOUTUBE</Text>
@@ -759,7 +738,7 @@ export default function EditProfileScreen() {
                 value={form.youtubeUrl}
                 onChangeText={(value) => update("youtubeUrl", value)}
                 placeholder="https://youtube.com/@channel"
-                placeholderTextColor="#686C75"
+                placeholderTextColor={COLORS.textTertiary}
                 style={styles.socialInput}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -769,7 +748,7 @@ export default function EditProfileScreen() {
           </View>
 
           <View style={styles.bottomNote}>
-            <Feather name="shield" size={15} color={C.green} />
+            <Feather name="shield" size={15} color={COLORS.success} />
             <Text style={styles.bottomNoteText}>
               Your account email and private account credentials are not shown
               on your public profile.
@@ -785,19 +764,16 @@ export default function EditProfileScreen() {
             ]}
           >
             {saving ? (
-              <ActivityIndicator color="#08090B" />
+              <ActivityIndicator color={COLORS.textInverse} />
             ) : (
               <>
-                <Feather name="check" size={18} color="#08090B" />
+                <Feather name="check" size={18} color={COLORS.textInverse} />
                 <Text style={styles.saveButtonText}>SAVE CHANGES</Text>
               </>
             )}
           </Pressable>
 
-          <Pressable
-            onPress={confirmDiscard}
-            style={styles.discardButton}
-          >
+          <Pressable onPress={confirmDiscard} style={styles.discardButton}>
             <Text style={styles.discardText}>Discard changes</Text>
           </Pressable>
         </ScrollView>
@@ -806,7 +782,7 @@ export default function EditProfileScreen() {
       {uploading ? (
         <View style={styles.uploadOverlay}>
           <View style={styles.uploadPanel}>
-            <ActivityIndicator color={C.orange} size="large" />
+            <ActivityIndicator color={COLORS.primary} size="large" />
             <Text style={styles.uploadTitle}>Uploading images</Text>
             <Text style={styles.uploadSubtitle}>
               Please keep EntStream open.
@@ -819,99 +795,70 @@ export default function EditProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  flex: {
-    flex: 1,
-  },
-  container: {
-    flex: 1,
-    backgroundColor: C.bg,
-  },
+  flex: { flex: 1 },
+  container: { flex: 1, backgroundColor: COLORS.background },
+
   loading: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    gap: 13,
+    gap: SPACING.md,
   },
-  loadingText: {
-    color: C.muted,
-    fontSize: 13,
-  },
+  loadingText: { color: COLORS.textTertiary, fontSize: 13 },
+
   header: {
-    minHeight: 66,
-    paddingHorizontal: 17,
     flexDirection: "row",
     alignItems: "center",
-    borderBottomWidth: 1,
-    borderBottomColor: C.border,
-    gap: 12,
+    justifyContent: "space-between",
+    paddingHorizontal: SCREEN.paddingX,
+    paddingVertical: SPACING.md,
   },
-  headerButton: {
-    width: 34,
-    height: 42,
-    alignItems: "flex-start",
-    justifyContent: "center",
-    borderRadius: 8,
-  },
-  headerTitleWrap: {
-    flex: 1,
-    gap: 3,
-  },
+  backBtn: { padding: 4, marginLeft: -4 },
   headerTitle: {
-    color: C.text,
-    fontSize: 17,
-    fontWeight: "800",
-  },
-  headerSubtitle: {
-    color: C.muted,
-    fontSize: 11,
+    ...TYPOGRAPHY.h2,
+    fontSize: 22,
+    color: COLORS.textPrimary,
+    letterSpacing: -0.6,
   },
   headerSave: {
-    backgroundColor: C.orange,
-    paddingHorizontal: 15,
-    paddingVertical: 9,
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.xs + 1,
+    borderRadius: RADIUS.md,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: 8,
   },
   headerSaveText: {
-    color: "#08090B",
+    color: COLORS.textInverse,
     fontWeight: "900",
     fontSize: 12,
   },
-  disabledButton: {
-    opacity: 0.42,
-  },
+  disabledButton: { opacity: 0.42 },
+
   scrollContent: {
-    paddingHorizontal: 17,
-    paddingTop: 20,
-    paddingBottom: 45,
+    paddingHorizontal: SCREEN.paddingX,
+    paddingTop: SPACING.md,
   },
-  sectionHeading: {
-    marginBottom: 15,
-    gap: 5,
-  },
+
+  sectionHeading: { marginBottom: SPACING.md, gap: 4 },
   sectionTitle: {
-    color: C.text,
+    color: COLORS.textPrimary,
     fontSize: 11,
     fontWeight: "900",
     letterSpacing: 1.1,
   },
-  sectionHint: {
-    color: C.muted,
-    fontSize: 12,
-  },
+  sectionHint: { color: COLORS.textTertiary, fontSize: 12 },
+
   coverWrap: {
     height: 178,
-    backgroundColor: C.surface,
-    borderWidth: 1,
-    borderColor: C.border,
+    backgroundColor: COLORS.surface,
     overflow: "hidden",
     position: "relative",
   },
   coverImage: {
     width: "100%",
     height: "100%",
-    backgroundColor: C.surface,
+    backgroundColor: COLORS.surface,
   },
   coverPlaceholder: {
     flex: 1,
@@ -920,228 +867,178 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   placeholderTitle: {
-    color: C.text,
+    color: COLORS.textPrimary,
     fontSize: 13,
     fontWeight: "700",
   },
-  placeholderSubtitle: {
-    color: C.muted,
-    fontSize: 11,
-  },
+  placeholderSubtitle: { color: COLORS.textTertiary, fontSize: 11 },
   coverActions: {
     position: "absolute",
     right: 10,
     bottom: 10,
     flexDirection: "row",
-    gap: 8,
+    gap: SPACING.xs,
   },
   imageAction: {
-    backgroundColor: "rgba(8,9,11,0.88)",
-    paddingHorizontal: 11,
+    backgroundColor: COLORS.overlay,
+    paddingHorizontal: SPACING.sm,
     paddingVertical: 9,
     flexDirection: "row",
     alignItems: "center",
     gap: 7,
-    borderRadius: 8,
+    borderRadius: RADIUS.md,
   },
-  imageActionText: {
-    color: C.text,
-    fontSize: 11,
-    fontWeight: "700",
-  },
+  imageActionText: { color: COLORS.textPrimary, fontSize: 11, fontWeight: "700" },
   removeImageAction: {
     width: 35,
     height: 35,
-    backgroundColor: "rgba(8,9,11,0.88)",
+    backgroundColor: COLORS.overlay,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: 8,
+    borderRadius: RADIUS.md,
   },
+
   avatarRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 15,
-    paddingVertical: 19,
+    gap: SPACING.md,
+    paddingVertical: SPACING.md,
   },
-  avatarPreview: {
-    width: 78,
-    height: 78,
-    borderRadius: 39,
-    backgroundColor: "#252830",
-    borderWidth: 2,
-    borderColor: C.orange,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  avatarImage: {
-    width: 74,
-    height: 74,
-    borderRadius: 37,
-  },
-  avatarInitials: {
-    color: C.orange,
-    fontSize: 25,
-    fontWeight: "900",
-  },
+  avatarPreview: { position: "relative" },
   avatarCamera: {
     position: "absolute",
     right: -3,
     bottom: -2,
     width: 25,
     height: 25,
-    backgroundColor: C.orange,
-    borderRadius: 13,
+    backgroundColor: COLORS.primary,
+    borderRadius: 999,
     borderWidth: 2,
-    borderColor: C.bg,
+    borderColor: COLORS.background,
     alignItems: "center",
     justifyContent: "center",
   },
-  avatarInfo: {
-    flex: 1,
-    gap: 5,
-  },
-  avatarTitle: {
-    color: C.text,
-    fontSize: 14,
-    fontWeight: "800",
-  },
+  avatarInfo: { flex: 1, gap: 5 },
+  avatarTitle: { color: COLORS.textPrimary, fontSize: 14, fontWeight: "800" },
   avatarDescription: {
-    color: C.muted,
+    color: COLORS.textTertiary,
     fontSize: 11,
     lineHeight: 16,
   },
-  avatarActions: {
-    flexDirection: "row",
-    gap: 17,
-    marginTop: 3,
-  },
-  textAction: {
-    color: C.orange,
-    fontSize: 12,
-    fontWeight: "800",
-  },
-  removeText: {
-    color: C.danger,
-    fontSize: 12,
-    fontWeight: "700",
-  },
+  avatarActions: { flexDirection: "row", gap: SPACING.md, marginTop: 3 },
+  textAction: { color: COLORS.primary, fontSize: 12, fontWeight: "800" },
+  removeText: { color: COLORS.danger, fontSize: 12, fontWeight: "700" },
+
   divider: {
     height: 1,
-    backgroundColor: C.border,
-    marginVertical: 21,
+    backgroundColor: COLORS.border,
+    marginVertical: SPACING.lg,
   },
-  field: {
-    marginBottom: 17,
-  },
+
+  field: { marginBottom: SPACING.md },
   fieldLabelRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 8,
+    marginBottom: SPACING.xs,
   },
   fieldLabel: {
-    color: "#B7BAC2",
+    color: COLORS.textSecondary,
     fontSize: 10,
     fontWeight: "800",
     letterSpacing: 0.8,
-    marginBottom: 8,
+    marginBottom: SPACING.xs,
   },
-  counter: {
-    color: C.muted,
-    fontSize: 10,
-  },
+  counter: { color: COLORS.textTertiary, fontSize: 10 },
   input: {
-    borderRadius: 12,
+    borderRadius: RADIUS.md,
     minHeight: 49,
-    backgroundColor: C.input,
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: C.border,
-    paddingHorizontal: 13,
-    color: C.text,
+    borderColor: COLORS.border,
+    paddingHorizontal: SPACING.md,
+    color: COLORS.textPrimary,
     fontSize: 13,
   },
   multilineInput: {
     minHeight: 105,
-    paddingTop: 12,
+    paddingTop: SPACING.sm,
     textAlignVertical: "top",
   },
   helper: {
-    color: "#777B85",
+    color: COLORS.textTertiary,
     fontSize: 10,
     marginTop: 7,
     lineHeight: 15,
   },
-  emailField: {
-    borderRadius: 12,
-    marginBottom: 17,
-  },
+
+  emailField: { marginBottom: SPACING.md },
   emailValue: {
-    borderRadius: 12,
+    borderRadius: RADIUS.md,
     overflow: "hidden",
     minHeight: 49,
-    backgroundColor: "#101216",
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: C.border,
-    paddingHorizontal: 13,
+    borderColor: COLORS.border,
+    paddingHorizontal: SPACING.md,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
   },
-  emailText: {
-    color: "#92959E",
-    fontSize: 13,
-  },
+  emailText: { color: COLORS.textTertiary, fontSize: 13 },
+
   socialField: {
     minHeight: 67,
     flexDirection: "row",
     alignItems: "center",
     borderBottomWidth: 1,
-    borderBottomColor: C.border,
-    gap: 12,
+    borderBottomColor: COLORS.border,
+    gap: SPACING.sm,
   },
   socialIcon: {
     width: 37,
     height: 37,
-    backgroundColor: "#1B1A18",
+    backgroundColor: COLORS.primaryMuted,
     alignItems: "center",
     justifyContent: "center",
+    borderRadius: RADIUS.md,
   },
-  socialInputWrap: {
-    flex: 1,
-    paddingTop: 10,
-  },
+  socialInputWrap: { flex: 1, paddingTop: 10 },
   socialInput: {
-    color: C.text,
+    color: COLORS.textPrimary,
     fontSize: 12,
     minHeight: 29,
     paddingVertical: 3,
   },
+
   bottomNote: {
     flexDirection: "row",
     alignItems: "flex-start",
-    gap: 9,
-    backgroundColor: "#111713",
-    padding: 13,
-    marginTop: 22,
-    marginBottom: 20,
+    gap: SPACING.xs,
+    backgroundColor: COLORS.successMuted || `${COLORS.success}10`,
+    padding: SPACING.md,
+    marginTop: SPACING.lg,
+    marginBottom: SPACING.md,
+    borderRadius: RADIUS.md,
   },
   bottomNoteText: {
     flex: 1,
-    color: "#A5ADA8",
+    color: COLORS.textSecondary,
     fontSize: 10,
     lineHeight: 16,
   },
+
   saveButton: {
     minHeight: 52,
-    backgroundColor: C.orange,
+    backgroundColor: COLORS.primary,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 9,
-    borderRadius: 10,
+    gap: SPACING.sm,
+    borderRadius: RADIUS.md,
   },
   saveButtonText: {
-    color: "#08090B",
+    color: COLORS.textInverse,
     fontSize: 12,
     fontWeight: "900",
     letterSpacing: 0.8,
@@ -1150,13 +1047,15 @@ const styles = StyleSheet.create({
     minHeight: 43,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: 8,
+    borderRadius: RADIUS.md,
+    marginBottom: SPACING.md,
   },
   discardText: {
-    color: C.muted,
+    color: COLORS.textTertiary,
     fontSize: 12,
     fontWeight: "600",
   },
+
   uploadOverlay: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: "rgba(0,0,0,0.72)",
@@ -1166,25 +1065,14 @@ const styles = StyleSheet.create({
   },
   uploadPanel: {
     width: "100%",
-    backgroundColor: C.surface,
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: C.border,
-    padding: 27,
+    borderColor: COLORS.border,
+    borderRadius: RADIUS.lg,
+    padding: SPACING.xl,
     alignItems: "center",
-    gap: 12,
+    gap: SPACING.md,
   },
-  uploadTitle: {
-    color: C.text,
-    fontSize: 15,
-    fontWeight: "800",
-  },
-  uploadSubtitle: {
-    color: C.muted,
-    fontSize: 11,
-  },
+  uploadTitle: { color: COLORS.textPrimary, fontSize: 15, fontWeight: "800" },
+  uploadSubtitle: { color: COLORS.textTertiary, fontSize: 11 },
 });
-
-
-
-
-

@@ -1,24 +1,108 @@
-﻿
-import { registerGlobals } from "@livekit/react-native";
-import { useEffect } from "react";
-import { Stack } from "expo-router";
+﻿import { registerGlobals } from "@livekit/react-native";
+import { useCallback, useEffect, useRef } from "react";
+import {
+  Stack,
+  useNavigationContainerRef,
+  useRootNavigationState,
+} from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
 import { AlertProvider } from "../lib/alert";
 import { Platform, View, StyleSheet } from "react-native";
+import { COLORS } from "../theme";
 
 registerGlobals();
 
+function NavigationDiagnostics() {
+  const navigationRef = useNavigationContainerRef();
+  const rootState = useRootNavigationState();
+
+  const previousRouteRef = useRef<string | undefined>(undefined);
+  const previousStateRef = useRef<string>("");
+  const broadcastWasActiveRef = useRef(false);
+
+  const inspectNavigation = useCallback(() => {
+    if (!navigationRef.isReady()) return;
+
+    const currentRoute = navigationRef.getCurrentRoute();
+    const currentName = currentRoute?.name;
+    const currentParams = currentRoute?.params;
+
+    const currentState = JSON.stringify(
+      navigationRef.getRootState()
+    );
+
+    if (currentState === previousStateRef.current) return;
+
+    const previousRoute = previousRouteRef.current;
+
+    console.log(
+      "[EntStream Navigation] STATE CHANGED",
+      {
+        previousRoute: previousRoute ?? "unknown",
+        currentRoute: currentName ?? "unknown",
+        params: currentParams ?? {},
+        timestamp: new Date().toISOString(),
+      }
+    );
+
+    if (currentName === "broadcast") {
+      broadcastWasActiveRef.current = true;
+
+      console.log(
+        "[EntStream Navigation] BROADCAST ROUTE ACTIVE",
+        {
+          timestamp: new Date().toISOString(),
+        }
+      );
+    } else if (
+      broadcastWasActiveRef.current &&
+      previousRoute === "broadcast"
+    ) {
+      console.warn(
+        "[EntStream Navigation] BROADCAST ROUTE LEFT",
+        {
+          previousRoute,
+          currentRoute: currentName ?? "unknown",
+          timestamp: new Date().toISOString(),
+        }
+      );
+
+      broadcastWasActiveRef.current = false;
+    }
+
+    previousRouteRef.current = currentName;
+    previousStateRef.current = currentState;
+  }, [navigationRef]);
+
+  useEffect(() => {
+    if (!rootState?.key || !navigationRef.isReady()) return;
+
+    console.log(
+      "[EntStream Navigation] ROOT NAVIGATION READY"
+    );
+
+    inspectNavigation();
+
+    const unsubscribe =
+      navigationRef.addListener("state", inspectNavigation);
+
+    return unsubscribe;
+  }, [rootState?.key, navigationRef, inspectNavigation]);
+
+  return null;
+}
+
 export default function RootLayout() {
   useEffect(() => {
-    void SystemUI.setBackgroundColorAsync("#000000");
+    void SystemUI.setBackgroundColorAsync(COLORS.background);
 
     if (Platform.OS === "android") {
       try {
         const NavigationBar = require("expo-navigation-bar");
 
         if (NavigationBar.setBackgroundColorAsync) {
-          void NavigationBar.setBackgroundColorAsync("#000000");
+          void NavigationBar.setBackgroundColorAsync(COLORS.background);
         }
       } catch (error) {
         // Navigation bar configuration is optional.
@@ -35,7 +119,7 @@ export default function RootLayout() {
           <Stack
             screenOptions={{
               headerShown: false,
-              contentStyle: { backgroundColor: "#121212" },
+              contentStyle: { backgroundColor: COLORS.background },
               animation: "slide_from_right",
             }}
           >
@@ -43,7 +127,6 @@ export default function RootLayout() {
             <Stack.Screen name="welcome" />
             <Stack.Screen name="login" />
             <Stack.Screen name="register" />
-            <Stack.Screen name="age-verification" />
 
             <Stack.Screen
               name="(tabs)"
@@ -127,6 +210,8 @@ export default function RootLayout() {
               options={{ animation: "fade" }}
             />
           </Stack>
+
+          <NavigationDiagnostics />
         </AlertProvider>
       </View>
     </>
@@ -136,6 +221,6 @@ export default function RootLayout() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: "#000000",
+    backgroundColor: COLORS.background,
   },
 });

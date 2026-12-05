@@ -1,53 +1,20 @@
+import { Tabs, useRouter } from 'expo-router';
+import { View, StyleSheet, Platform, Pressable } from 'react-native';
+import { Feather } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { COLORS, RADIUS, SHADOWS } from '../../theme';
 
-import { useEffect, useState } from "react";
-import { Tabs, useRouter } from "expo-router";
-import { View, StyleSheet, Platform } from "react-native";
-import { Feather } from "@expo/vector-icons";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { supabase } from "../../lib/supabase";
-
-const C = {
-  bg: "#08090B",
-  primary: "#FF9626",
-  inactive: "#92969F",
-  border: "rgba(255,255,255,0.05)",
-};
+const TAB_BAR_HEIGHT = 58;
+const FAB_SIZE = 48;
+const ICON_SIZE = 22;
 
 export default function TabLayout() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const [isAdmin, setIsAdmin] = useState(false);
-
-  useEffect(() => {
-    let mounted = true;
-
-    const checkAdmin = async () => {
-      const { data, error } = await supabase.auth.getUser();
-
-      if (!mounted) return;
-
-      setIsAdmin(
-        !error && data.user?.app_metadata?.entstream_admin === true
-      );
-    };
-
-    void checkAdmin();
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(() => {
-      void checkAdmin();
-    });
-
-    return () => {
-      mounted = false;
-      subscription.unsubscribe();
-    };
-  }, []);
 
   const bottomInset =
-    Platform.OS === "android"
-      ? Math.max(insets.bottom, 12)
+    Platform.OS === 'android'
+      ? Math.max(insets.bottom, 6)
       : insets.bottom;
 
   return (
@@ -55,33 +22,45 @@ export default function TabLayout() {
       screenOptions={{
         headerShown: false,
         tabBarStyle: {
-          backgroundColor: C.bg,
-          borderTopColor: C.border,
-          borderTopWidth: 1,
-          height: 58 + bottomInset,
+          backgroundColor: COLORS.background,
+          borderTopColor: COLORS.borderSubtle,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          height: TAB_BAR_HEIGHT + bottomInset,
           paddingBottom: bottomInset,
-          paddingTop: 7,
+          paddingTop: 6,
         },
-        tabBarItemStyle: { height: 50 },
-        tabBarActiveTintColor: C.primary,
-        tabBarInactiveTintColor: C.inactive,
-        tabBarShowLabel: false,
+        tabBarActiveTintColor: COLORS.primary,
+        tabBarInactiveTintColor: COLORS.textTertiary,
+        tabBarShowLabel: true,
+        tabBarLabelStyle: {
+          fontSize: 10,
+          fontWeight: '600',
+          letterSpacing: 0.2,
+          marginTop: 2,
+        },
+        tabBarItemStyle: {
+          paddingVertical: 4,
+        },
+        tabBarButton: (props) => <Pressable {...props} />,
       }}
     >
       <Tabs.Screen
         name="index"
         options={{
+          title: 'Home',
           tabBarIcon: ({ color }) => (
-            <Feather name="home" size={24} color={color} />
+            <Feather name="home" size={ICON_SIZE} color={color} />
           ),
         }}
       />
 
+      {/* 2nd Tab is now Explore instead of Search */}
       <Tabs.Screen
-        name="search"
+        name="explore"
         options={{
+          title: 'Explore',
           tabBarIcon: ({ color }) => (
-            <Feather name="search" size={24} color={color} />
+            <Feather name="compass" size={ICON_SIZE} color={color} />
           ),
         }}
       />
@@ -89,16 +68,17 @@ export default function TabLayout() {
       <Tabs.Screen
         name="golive"
         options={{
+          title: '',
           tabBarIcon: () => (
-            <View style={styles.goLiveButton}>
-              <Feather name="plus" size={26} color="#000" />
+            <View style={styles.fab}>
+              <Feather name="plus" size={24} color={COLORS.textInverse} />
             </View>
           ),
         }}
         listeners={{
           tabPress: (e) => {
             e.preventDefault();
-            router.push("/(tabs)/golive");
+            router.push('/(tabs)/golive');
           },
         }}
       />
@@ -106,8 +86,13 @@ export default function TabLayout() {
       <Tabs.Screen
         name="messages"
         options={{
+          title: 'Chats',
           tabBarIcon: ({ color }) => (
-            <Feather name="message-circle" size={24} color={color} />
+            <Feather
+              name="message-circle"
+              size={ICON_SIZE}
+              color={color}
+            />
           ),
         }}
       />
@@ -115,26 +100,33 @@ export default function TabLayout() {
       <Tabs.Screen
         name="profile"
         options={{
+          title: 'Profile',
           tabBarIcon: ({ color }) => (
-            <Feather name="user" size={24} color={color} />
+            <Feather name="user" size={ICON_SIZE} color={color} />
           ),
         }}
       />
 
-      {/* Hidden from the bottom bar, but available for navigation */}
+      {/* Hidden routes — accessible via router.navigate, not shown in the bar */}
+      <Tabs.Screen
+        name="search"
+        options={{
+          title: 'Search',
+          tabBarItemStyle: { display: 'none' },
+        }}
+      />
       <Tabs.Screen
         name="notifications"
         options={{
-          href: null,
-          tabBarStyle: { display: "none" },
+          title: 'Notifications',
+          tabBarItemStyle: { display: 'none' },
         }}
       />
-
       <Tabs.Screen
         name="settings"
         options={{
-          href: null,
-          tabBarStyle: { display: "none" },
+          title: 'Settings',
+          tabBarItemStyle: { display: 'none' },
         }}
       />
     </Tabs>
@@ -142,18 +134,14 @@ export default function TabLayout() {
 }
 
 const styles = StyleSheet.create({
-  goLiveButton: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    backgroundColor: C.primary,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 20,
-    shadowColor: C.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.4,
-    shadowRadius: 8,
-    elevation: 8,
+  fab: {
+    width: FAB_SIZE,
+    height: FAB_SIZE,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: -14,
+    ...SHADOWS.primary,
   },
 });

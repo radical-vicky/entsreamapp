@@ -1,20 +1,29 @@
-﻿
-import { useState } from 'react';
+﻿import { useRef, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  TouchableOpacity,
+  Pressable,
   ScrollView,
   Image,
   KeyboardAvoidingView,
   Platform,
-  ActivityIndicator,
+  TextInput,
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import { COLORS, SPACING } from '../theme';
+import { Feather } from '@expo/vector-icons';
+import {
+  COLORS,
+  RADIUS,
+  SCREEN,
+  SPACING,
+  TYPOGRAPHY,
+} from '../theme';
 import CustomButton from '../components/CustomButton';
 import CustomInput from '../components/CustomInput';
 import SocialButtons from '../components/SocialButtons';
@@ -45,7 +54,7 @@ function isNetworkError(error: unknown): boolean {
     'econnreset',
     'authretryablefetcherror',
     'timeout',
-  ].some(term => normalized.includes(term));
+  ].some((term) => normalized.includes(term));
 }
 
 function getFriendlySignupError(error: unknown): {
@@ -87,8 +96,7 @@ function getFriendlySignupError(error: unknown): {
   ) {
     return {
       title: 'Invalid email address',
-      message:
-        'Please enter a valid email address and try again.',
+      message: 'Please enter a valid email address and try again.',
     };
   }
 
@@ -114,6 +122,7 @@ function getFriendlySignupError(error: unknown): {
 export default function RegisterScreen() {
   const router = useRouter();
   const { showAlert } = useAlert();
+  const insets = useSafeAreaInsets();
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -125,10 +134,15 @@ export default function RegisterScreen() {
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
+  const emailRef = useRef<TextInput>(null);
+  const phoneRef = useRef<TextInput>(null);
+  const passwordRef = useRef<TextInput>(null);
+  const confirmRef = useRef<TextInput>(null);
+
   const clearError = (key: string) => {
     if (!errors[key]) return;
 
-    setErrors(previous => {
+    setErrors((previous) => {
       const updated = { ...previous };
       delete updated[key];
       return updated;
@@ -157,8 +171,7 @@ export default function RegisterScreen() {
     if (!password) {
       newErrors.password = 'Password is required';
     } else if (password.length < 6) {
-      newErrors.password =
-        'Password must be at least 6 characters';
+      newErrors.password = 'Password must be at least 6 characters';
     }
 
     if (password !== confirmPassword) {
@@ -196,18 +209,14 @@ export default function RegisterScreen() {
         showAlert({
           type: 'success',
           title: 'Account created',
-          message:
-            'Your EntStream account is ready. You can now log in.',
-          onClose: () =>
-            router.replace('/login?newUser=true'),
+          message: 'Your EntStream account is ready. You can now log in.',
+          onClose: () => router.replace('/login?newUser=true'),
         });
 
         return;
       }
 
-      const friendlyError = getFriendlySignupError(
-        result.error
-      );
+      const friendlyError = getFriendlySignupError(result.error);
 
       showAlert({
         type: 'error',
@@ -236,201 +245,231 @@ export default function RegisterScreen() {
     });
   };
 
+  const formInputSpacing = { marginBottom: SPACING.sm + 2 };
+  const footerReservedHeight = 52 + SPACING.md + insets.bottom + SPACING.lg;
+
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
       <KeyboardAvoidingView
-        style={styles.keyboardView}
+        style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top : 0}
       >
         <ScrollView
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: footerReservedHeight + SPACING.xl },
+          ]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
         >
-          <View style={styles.logoContainer}>
+          <View style={styles.header}>
             <Image
               source={require('../../assets/images/splash-icon.png')}
               style={styles.logo}
               resizeMode="cover"
             />
-
             <Text style={styles.subtitle}>
               Join the community in a minute.
             </Text>
           </View>
 
-          <View style={styles.formContainer}>
-            <CustomInput
-              label="Full name"
-              placeholder="e.g. John Mwangi"
-              value={name}
-              onChangeText={setName}
-              error={errors.name}
-            />
+          <CustomInput
+            label="Full name"
+            placeholder="e.g. John Mwangi"
+            value={name}
+            onChangeText={setName}
+            autoComplete="name"
+            textContentType="name"
+            returnKeyType="next"
+            onSubmitEditing={() => emailRef.current?.focus()}
+            containerStyle={formInputSpacing}
+            error={errors.name}
+          />
 
-            <CustomInput
-              label="Email address"
-              placeholder="you@example.com"
-              value={email}
-              onChangeText={setEmail}
-              keyboardType="email-address"
-              error={errors.email}
-            />
+          <CustomInput
+            ref={emailRef}
+            label="Email address"
+            placeholder="you@example.com"
+            value={email}
+            onChangeText={setEmail}
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoComplete="email"
+            textContentType="emailAddress"
+            returnKeyType="next"
+            onSubmitEditing={() => phoneRef.current?.focus()}
+            containerStyle={formInputSpacing}
+            error={errors.email}
+          />
 
-            <CustomInput
-              label="Phone number"
-              placeholder="+254 7XX XXX XXX"
-              value={phone}
-              onChangeText={setPhone}
-              keyboardType="phone-pad"
-              error={errors.phone}
-            />
+          <CustomInput
+            ref={phoneRef}
+            label="Phone number"
+            placeholder="+254 7XX XXX XXX"
+            value={phone}
+            onChangeText={setPhone}
+            keyboardType="phone-pad"
+            autoComplete="tel"
+            textContentType="telephoneNumber"
+            returnKeyType="next"
+            onSubmitEditing={() => passwordRef.current?.focus()}
+            containerStyle={formInputSpacing}
+            error={errors.phone}
+          />
 
-            <CustomInput
-              label="Password"
-              placeholder="At least 6 characters"
-              value={password}
-              onChangeText={setPassword}
-              secureTextEntry
-              error={errors.password}
-            />
+          <CustomInput
+            ref={passwordRef}
+            label="Password"
+            placeholder="At least 6 characters"
+            value={password}
+            onChangeText={setPassword}
+            isPassword
+            autoComplete="new-password"
+            textContentType="newPassword"
+            returnKeyType="next"
+            onSubmitEditing={() => confirmRef.current?.focus()}
+            containerStyle={formInputSpacing}
+            error={errors.password}
+          />
 
-            <CustomInput
-              label="Confirm password"
-              placeholder="Re-enter password"
-              value={confirmPassword}
-              onChangeText={setConfirmPassword}
-              secureTextEntry
-              error={errors.confirmPassword}
-            />
+          <CustomInput
+            ref={confirmRef}
+            label="Confirm password"
+            placeholder="Re-enter password"
+            value={confirmPassword}
+            onChangeText={setConfirmPassword}
+            isPassword
+            autoComplete="new-password"
+            textContentType="newPassword"
+            returnKeyType="done"
+            onSubmitEditing={handleSignup}
+            containerStyle={formInputSpacing}
+            error={errors.confirmPassword}
+          />
 
-            {/* Age confirmation */}
-            <View style={styles.confirmationSection}>
-              <Text style={styles.sectionTitle}>
-                Age requirement
+          <View style={styles.card}>
+            <Text style={styles.cardEyebrow}>AGE REQUIREMENT</Text>
+
+            <Pressable
+              style={styles.checkboxRow}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: ageConfirmed }}
+              accessibilityLabel="Confirm I am 18 years old or older"
+              onPress={() => {
+                setAgeConfirmed((v) => !v);
+                clearError('ageConfirmed');
+              }}
+            >
+              <View
+                style={[
+                  styles.checkbox,
+                  ageConfirmed && styles.checkboxChecked,
+                  errors.ageConfirmed && styles.checkboxError,
+                ]}
+              >
+                {ageConfirmed ? (
+                  <Feather name="check" size={14} color={COLORS.textInverse} />
+                ) : null}
+              </View>
+
+              <Text style={styles.checkboxLabel}>
+                I confirm that I am 18 years old or older.
               </Text>
+            </Pressable>
 
-              <TouchableOpacity
-                style={styles.checkboxContainer}
-                activeOpacity={0.8}
-                onPress={() => {
-                  setAgeConfirmed(!ageConfirmed);
-                  clearError('ageConfirmed');
-                }}
-              >
-                <View
-                  style={[
-                    styles.checkbox,
-                    ageConfirmed && styles.checkboxActive,
-                    errors.ageConfirmed && styles.checkboxError,
-                  ]}
-                >
-                  {ageConfirmed && (
-                    <Text style={styles.checkmark}>✓</Text>
-                  )}
-                </View>
+            {errors.ageConfirmed ? (
+              <Text style={styles.errorText}>{errors.ageConfirmed}</Text>
+            ) : null}
 
-                <Text style={styles.checkboxText}>
-                  I confirm that I am 18 years old or older.
-                </Text>
-              </TouchableOpacity>
+            <Pressable
+              onPress={handleUnder18}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="I am under 18"
+            >
+              <Text style={styles.under18Text}>I am under 18</Text>
+            </Pressable>
+          </View>
 
-              {errors.ageConfirmed && (
-                <Text style={styles.agreementError}>
-                  {errors.ageConfirmed}
-                </Text>
-              )}
-
-              <TouchableOpacity
-                onPress={handleUnder18}
-                activeOpacity={0.7}
-                style={styles.under18Button}
-              >
-                <Text style={styles.under18Text}>
-                  I am under 18
-                </Text>
-              </TouchableOpacity>
+          <Pressable
+            style={styles.checkboxRow}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: agreed }}
+            accessibilityLabel="Agree to Terms and Privacy Policy"
+            onPress={() => {
+              setAgreed((v) => !v);
+              clearError('agreed');
+            }}
+          >
+            <View
+              style={[
+                styles.checkbox,
+                agreed && styles.checkboxChecked,
+                errors.agreed && styles.checkboxError,
+              ]}
+            >
+              {agreed ? (
+                <Feather name="check" size={14} color={COLORS.textInverse} />
+              ) : null}
             </View>
 
-            {/* Terms and Privacy Policy */}
-            <View style={{ marginBottom: SPACING.md }}>
-              <TouchableOpacity
-                style={styles.checkboxContainer}
-                activeOpacity={0.8}
-                onPress={() => {
-                  setAgreed(!agreed);
-                  clearError('agreed');
-                }}
-              >
-                <View
-                  style={[
-                    styles.checkbox,
-                    agreed && styles.checkboxActive,
-                    errors.agreed && styles.checkboxError,
-                  ]}
-                >
-                  {agreed && (
-                    <Text style={styles.checkmark}>✓</Text>
-                  )}
-                </View>
+            <Text style={styles.checkboxLabel}>
+              I agree to the Terms and Privacy Policy
+            </Text>
+          </Pressable>
 
-                <Text style={styles.checkboxText}>
-                  I agree to the Terms and Privacy Policy
-                </Text>
-              </TouchableOpacity>
+          {errors.agreed ? (
+            <Text style={[styles.errorText, { marginLeft: 28 }]}>
+              {errors.agreed}
+            </Text>
+          ) : null}
 
-              {errors.agreed && (
-                <Text style={styles.agreementError}>
-                  {errors.agreed}
-                </Text>
-              )}
-            </View>
+          <View style={styles.divider}>
+            <View style={styles.dividerLine} />
+            <Text style={styles.dividerText}>or continue with</Text>
+            <View style={styles.dividerLine} />
+          </View>
 
-            <View style={styles.dividerContainer}>
-              <View style={styles.line} />
+          <SocialButtons />
 
-              <Text style={styles.dividerText}>
-                or continue with
-              </Text>
-
-              <View style={styles.line} />
-            </View>
-
-            <SocialButtons />
-
-            <View style={styles.footer}>
-              <Text style={styles.footerText}>
-                Already have an account?{' '}
-              </Text>
-
-              <TouchableOpacity
-                onPress={() => router.push('/login')}
-              >
-                <Text style={styles.linkText}>Login</Text>
-              </TouchableOpacity>
-            </View>
+          <View style={styles.loginFooter}>
+            <Text style={styles.loginFooterText}>
+              Already have an account?{' '}
+            </Text>
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel="Log in to existing account"
+              hitSlop={8}
+              onPress={() => router.push('/login')}
+            >
+              <Text style={styles.loginLink}>Login</Text>
+            </Pressable>
           </View>
         </ScrollView>
 
-        <View style={styles.footerContainer}>
+        <View
+          style={[
+            styles.stickyFooter,
+            { paddingBottom: insets.bottom + SPACING.md },
+          ]}
+          pointerEvents="box-none"
+        >
           <LinearGradient
             colors={['transparent', COLORS.background]}
             style={styles.footerGradient}
             pointerEvents="none"
           />
 
-          {loading ? (
-            <ActivityIndicator
-              size="large"
-              color={COLORS.primary}
-              style={{ marginVertical: 16 }}
-            />
-          ) : (
-            <CustomButton
-              title="Sign up"
-              onPress={handleSignup}
-            />
-          )}
+          <CustomButton
+            title="Create account"
+            onPress={handleSignup}
+            variant="primary"
+            size="lg"
+            loading={loading}
+            disabled={loading}
+          />
         </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -442,166 +481,128 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: COLORS.background,
   },
-
-  keyboardView: {
+  flex: {
     flex: 1,
   },
-
   scrollContent: {
     flexGrow: 1,
-    padding: SPACING.lg,
-    paddingBottom: 120,
-    width: '100%',
+    paddingHorizontal: SCREEN.paddingX,
+    paddingTop: SPACING.lg,
   },
-
-  logoContainer: {
+  header: {
     alignItems: 'center',
     marginBottom: SPACING.xl,
-    marginTop: SPACING.lg,
   },
-
   logo: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
+    width: 64,
+    height: 64,
+    borderRadius: RADIUS.pill,
     marginBottom: SPACING.sm,
-    backgroundColor: '#1A1A1A',
+    backgroundColor: COLORS.surface,
   },
-
   subtitle: {
+    ...TYPOGRAPHY.body,
     color: COLORS.textSecondary,
-    fontSize: 14,
     textAlign: 'center',
   },
-
-  formContainer: {
-    width: '100%',
-  },
-
-  confirmationSection: {
-    marginTop: SPACING.md,
-    marginBottom: SPACING.md,
-    padding: SPACING.md,
-    borderRadius: 12,
-    backgroundColor: '#151515',
+  card: {
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.md,
     borderWidth: 1,
     borderColor: COLORS.border,
+    padding: SPACING.md,
+    marginTop: SPACING.sm,
+    marginBottom: SPACING.md,
   },
-
-  sectionTitle: {
-    color: COLORS.textPrimary,
-    fontSize: 14,
-    fontWeight: '700',
+  cardEyebrow: {
+    ...TYPOGRAPHY.label,
+    color: COLORS.textTertiary,
     marginBottom: SPACING.sm,
   },
-
-  checkboxContainer: {
+  checkboxRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginVertical: SPACING.sm,
+    minHeight: 44,
+    paddingVertical: SPACING.xs,
   },
-
   checkbox: {
-    width: 20,
-    height: 20,
-    borderWidth: 1,
-    borderColor: COLORS.primary,
-    marginRight: SPACING.sm,
-    borderRadius: 4,
+    width: 22,
+    height: 22,
+    borderRadius: RADIUS.xs,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: SPACING.sm,
   },
-
-  checkboxActive: {
+  checkboxChecked: {
     backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
   },
-
   checkboxError: {
     borderColor: COLORS.danger,
   },
-
-  checkmark: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '800',
-    lineHeight: 17,
-  },
-
-  checkboxText: {
-    color: COLORS.textSecondary,
-    fontSize: 12,
+  checkboxLabel: {
+    ...TYPOGRAPHY.bodySm,
+    color: COLORS.textPrimary,
     flex: 1,
-    lineHeight: 18,
   },
-
-  under18Button: {
-    alignSelf: 'flex-start',
-    marginTop: SPACING.sm,
-    paddingVertical: 4,
+  errorText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.danger,
+    marginTop: SPACING.xs,
+    marginLeft: 28,
   },
-
   under18Text: {
-    color: COLORS.danger,
-    fontSize: 12,
-    fontWeight: '600',
+    ...TYPOGRAPHY.bodySm,
+    color: COLORS.textSecondary,
+    textDecorationLine: 'underline',
+    marginTop: SPACING.xs,
   },
-
-  agreementError: {
-    color: COLORS.danger,
-    fontSize: 12,
-    marginLeft: 4,
-    marginTop: 4,
-  },
-
-  dividerContainer: {
+  divider: {
     flexDirection: 'row',
     alignItems: 'center',
     marginVertical: SPACING.lg,
   },
-
-  line: {
+  dividerLine: {
     flex: 1,
     height: 1,
-    backgroundColor: COLORS.border,
+    backgroundColor: COLORS.borderSubtle,
   },
-
   dividerText: {
-    color: COLORS.textSecondary,
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textTertiary,
     paddingHorizontal: SPACING.md,
-    fontSize: 12,
   },
-
-  footer: {
+  loginFooter: {
     flexDirection: 'row',
     justifyContent: 'center',
-    marginTop: SPACING.xl,
-    paddingBottom: SPACING.lg,
+    flexWrap: 'wrap',
+    marginTop: SPACING.lg,
   },
-
-  footerText: {
+  loginFooterText: {
+    ...TYPOGRAPHY.bodySm,
     color: COLORS.textSecondary,
   },
-
-  linkText: {
+  loginLink: {
+    ...TYPOGRAPHY.bodySm,
     color: COLORS.primary,
-    fontWeight: 'bold',
+    fontWeight: '700',
   },
-
-  footerContainer: {
+  stickyFooter: {
     position: 'absolute',
-    bottom: 0,
     left: 0,
     right: 0,
-    paddingHorizontal: SPACING.lg,
-    paddingBottom: SPACING.xl,
+    bottom: 0,
+    paddingHorizontal: SCREEN.paddingX,
+    paddingTop: SPACING.md,
     backgroundColor: COLORS.background,
   },
-
   footerGradient: {
     position: 'absolute',
-    top: -40,
+    top: -24,
     left: 0,
     right: 0,
-    height: 40,
+    height: 24,
   },
 });

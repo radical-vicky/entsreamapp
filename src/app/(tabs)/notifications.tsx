@@ -1,160 +1,93 @@
-﻿
-import React, { useMemo, useState } from "react";
+﻿import React, { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  StatusBar,
   ScrollView,
   Pressable,
   Platform,
-} from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { Ionicons } from "@expo/vector-icons";
-import { useRouter } from "expo-router";
+  ActivityIndicator,
+} from 'react-native';
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
+import { Feather } from '@expo/vector-icons';
+import { useRouter, useFocusEffect } from 'expo-router';
+import {
+  COLORS,
+  RADIUS,
+  SCREEN,
+  SPACING,
+  TYPOGRAPHY,
+} from '../../theme';
+import {
+  NotificationItem,
+  fetchNotifications,
+  markNotificationRead,
+  markAllNotificationsRead,
+} from '../../lib/notifications';
 
-type NotificationType =
-  | "live"
-  | "follow"
-  | "gift"
-  | "wallet"
-  | "system"
-  | "comment";
+type FilterType = 'All' | 'Unread';
+const FILTERS: FilterType[] = ['All', 'Unread'];
 
-type NotificationItem = {
-  id: string;
-  type: NotificationType;
-  title: string;
-  message: string;
-  time: string;
-  unread: boolean;
-};
-
-type FilterType = "All" | "Unread";
-
-const INITIAL_NOTIFICATIONS: NotificationItem[] = [
-  {
-    id: "1",
-    type: "live",
-    title: "You're live!",
-    message: "Your live session is now active. Share it with your audience.",
-    time: "Just now",
-    unread: true,
-  },
-  {
-    id: "2",
-    type: "follow",
-    title: "New follower",
-    message: "Someone started following your profile.",
-    time: "12 min ago",
-    unread: true,
-  },
-  {
-    id: "3",
-    type: "gift",
-    title: "You received a gift",
-    message: "A viewer sent you a gift during a live session.",
-    time: "35 min ago",
-    unread: true,
-  },
-  {
-    id: "4",
-    type: "comment",
-    title: "New activity",
-    message: "Someone interacted with your live session.",
-    time: "1 hour ago",
-    unread: false,
-  },
-  {
-    id: "5",
-    type: "wallet",
-    title: "Wallet update",
-    message: "Your creator earnings and wallet activity are available to view.",
-    time: "Yesterday",
-    unread: false,
-  },
-  {
-    id: "6",
-    type: "system",
-    title: "Welcome to EntStream",
-    message:
-      "Your account is ready. Explore live sessions and connect with creators.",
-    time: "2 days ago",
-    unread: false,
-  },
-];
-
-const FILTERS: FilterType[] = ["All", "Unread"];
-
-const COLORS = {
-  background: "#08090B",
-  surface: "#111317",
-  surfaceLight: "#191C21",
-  border: "#24272D",
-  orange: "#FF9626",
-  orangeDark: "#352414",
-  white: "#F7F7F7",
-  secondary: "#9297A1",
-  muted: "#646A75",
-};
-
-function getNotificationIcon(
-  type: NotificationType
-): keyof typeof Ionicons.glyphMap {
+function getNotificationIcon(type: string): keyof typeof Feather.glyphMap {
   switch (type) {
-    case "live":
-      return "radio";
-    case "follow":
-      return "person-add";
-    case "gift":
-      return "gift";
-    case "wallet":
-      return "wallet";
-    case "comment":
-      return "chatbubble-ellipses";
-    case "system":
-    default:
-      return "notifications";
+    case 'live': return 'radio';
+    case 'follow': return 'user-plus';
+    case 'gift': return 'gift';
+    case 'wallet': return 'credit-card';
+    case 'comment': return 'message-circle';
+    default: return 'bell';
   }
 }
 
-function getNotificationColor(type: NotificationType) {
+function getNotificationColor(type: string): string {
   switch (type) {
-    case "live":
-      return "#FF9626";
-    case "follow":
-      return "#FFB15C";
-    case "gift":
-      return "#F59B38";
-    case "wallet":
-      return "#E99A45";
-    case "comment":
-      return "#D88B39";
-    case "system":
-    default:
-      return "#A8A18F";
+    case 'live': return COLORS.primary;
+    case 'follow': return '#6EB6FF';
+    case 'gift': return '#F5B749';
+    case 'wallet': return COLORS.success;
+    case 'comment': return '#B896E6';
+    default: return COLORS.textSecondary;
   }
 }
 
 export default function NotificationsScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
 
-  const [notifications, setNotifications] =
-    useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [activeFilter, setActiveFilter] = useState<FilterType>('All');
 
-  const [activeFilter, setActiveFilter] =
-    useState<FilterType>("All");
+  useFocusEffect(
+    useCallback(() => {
+      let isActive = true;
+      
+      async function load() {
+        setLoading(true);
+        const data = await fetchNotifications();
+        if (isActive) {
+          setNotifications(data);
+          setLoading(false);
+        }
+      }
+      
+      void load();
+      return () => { isActive = false; };
+    }, [])
+  );
 
   const unreadCount = useMemo(
-    () => notifications.filter(item => item.unread).length,
+    () => notifications.filter((item) => item.unread).length,
     [notifications]
   );
 
   const visibleNotifications = useMemo(() => {
-    if (activeFilter === "Unread") {
-      return notifications.filter(item => item.unread);
+    if (activeFilter === 'Unread') {
+      return notifications.filter((item) => item.unread);
     }
-
     return notifications;
   }, [notifications, activeFilter]);
 
@@ -162,122 +95,96 @@ export default function NotificationsScreen() {
     if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace("/(tabs)");
+      router.replace('/(tabs)');
     }
   };
 
-  const markAllAsRead = () => {
-    setNotifications(current =>
-      current.map(item => ({
-        ...item,
-        unread: false,
-      }))
+  const handleMarkAll = async () => {
+    if (unreadCount === 0) return;
+    
+    setNotifications((current) =>
+      current.map((item) => ({ ...item, unread: false }))
     );
+    await markAllNotificationsRead();
   };
 
-  const markAsRead = (id: string) => {
-    setNotifications(current =>
-      current.map(item =>
-        item.id === id
-          ? { ...item, unread: false }
-          : item
-      )
-    );
-  };
-
-  const handleNotificationPress = (item: NotificationItem) => {
-    markAsRead(item.id);
-
-    // Notification destinations can be connected to their
-    // respective application routes when those features are ready.
+  const handlePress = async (item: NotificationItem) => {
+    if (item.unread) {
+      setNotifications((current) =>
+        current.map((n) => (n.id === item.id ? { ...n, unread: false } : n))
+      );
+      await markNotificationRead(item.id);
+    }
   };
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      <StatusBar
-        barStyle="light-content"
-        backgroundColor={COLORS.background}
-      />
-
-      <View style={styles.container}>
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <View
+        style={[
+          styles.container,
+          Platform.OS === 'android' && { paddingTop: SPACING.sm },
+        ]}
+      >
         <View style={styles.header}>
           <Pressable
             onPress={goBack}
-            style={styles.backButton}
+            style={({ pressed }) => [
+              styles.backButton,
+              pressed && styles.pressed,
+            ]}
             hitSlop={10}
           >
-            <Ionicons
-              name="arrow-back"
-              size={22}
-              color={COLORS.white}
-            />
+            <Feather name="arrow-left" size={20} color={COLORS.textPrimary} />
           </Pressable>
 
           <View style={styles.headerTitleContainer}>
-            <Text style={styles.headerTitle}>
-              Notifications
-            </Text>
+            <Text style={styles.headerTitle}>Notifications</Text>
           </View>
         </View>
 
         <View style={styles.summaryCard}>
           <View style={styles.summaryIcon}>
-            <Ionicons
-              name="notifications"
-              size={23}
-              color={COLORS.orange}
-            />
+            <Feather name="bell" size={22} color={COLORS.primary} />
           </View>
 
           <View style={styles.summaryTextContainer}>
             <Text style={styles.summaryTitle}>
               {unreadCount === 0
                 ? "You're all caught up"
-                : `${unreadCount} new notification${
-                    unreadCount === 1 ? "" : "s"
-                  }`}
+                : `${unreadCount} new notification${unreadCount === 1 ? '' : 's'}`}
             </Text>
-
             <Text style={styles.summarySubtitle}>
               {unreadCount === 0
-                ? "There is nothing new to review"
+                ? 'There is nothing new to review'
                 : "Here's what's happening on EntStream"}
             </Text>
           </View>
 
           <View style={styles.summaryCount}>
-            <Text style={styles.summaryCountText}>
-              {unreadCount}
-            </Text>
+            <Text style={styles.summaryCountText}>{unreadCount}</Text>
           </View>
         </View>
 
         <View style={styles.filterHeader}>
           <View style={styles.filterTabs}>
-            {FILTERS.map(filter => {
+            {FILTERS.map((filter) => {
               const selected = activeFilter === filter;
-
               return (
                 <Pressable
                   key={filter}
                   onPress={() => setActiveFilter(filter)}
-                  style={[
+                  style={({ pressed }) => [
                     styles.filterButton,
                     selected && styles.filterButtonActive,
+                    pressed && styles.pressed,
                   ]}
                 >
-                  <Text
-                    style={[
-                      styles.filterText,
-                      selected && styles.filterTextActive,
-                    ]}
-                  >
+                  <Text style={[styles.filterText, selected && styles.filterTextActive]}>
                     {filter}
                   </Text>
-
-                  {filter === "Unread" && unreadCount > 0 && (
-                    <View style={styles.filterBadge}>
-                      <Text style={styles.filterBadgeText}>
+                  {filter === 'Unread' && unreadCount > 0 && (
+                    <View style={[styles.filterBadge, selected && styles.filterBadgeActive]}>
+                      <Text style={[styles.filterBadgeText, selected && styles.filterBadgeTextActive]}>
                         {unreadCount}
                       </Text>
                     </View>
@@ -288,463 +195,229 @@ export default function NotificationsScreen() {
           </View>
 
           <Pressable
-            onPress={markAllAsRead}
+            onPress={handleMarkAll}
             disabled={unreadCount === 0}
-            style={styles.markAllButton}
+            style={({ pressed }) => [
+              styles.markAllButton,
+              pressed && unreadCount > 0 && styles.pressed,
+            ]}
+            hitSlop={6}
           >
-            <Ionicons
-              name="checkmark-done"
-              size={15}
-              color={
-                unreadCount === 0
-                  ? COLORS.muted
-                  : COLORS.orange
-              }
+            <Feather
+              name="check-circle"
+              size={14}
+              color={unreadCount === 0 ? COLORS.textTertiary : COLORS.primary}
             />
-
-            <Text
-              style={[
-                styles.markAllText,
-                unreadCount === 0 && styles.disabledText,
-              ]}
-            >
+            <Text style={[styles.markAllText, unreadCount === 0 && styles.disabledText]}>
               Mark all read
             </Text>
           </Pressable>
         </View>
 
-        <ScrollView
-          style={styles.scrollView}
-          contentContainerStyle={styles.scrollContent}
-          showsVerticalScrollIndicator={false}
-        >
-          {visibleNotifications.length > 0 ? (
-            <>
-              <Text style={styles.sectionLabel}>
-                RECENT ACTIVITY
-              </Text>
+        {loading ? (
+          <View style={styles.loadingState}>
+            <ActivityIndicator size="large" color={COLORS.primary} />
+            <Text style={styles.loadingText}>Loading notifications...</Text>
+          </View>
+        ) : (
+          <ScrollView
+            style={styles.scrollView}
+            contentContainerStyle={[
+              styles.scrollContent,
+              { paddingBottom: insets.bottom + SPACING.xl },
+            ]}
+            showsVerticalScrollIndicator={false}
+          >
+            {visibleNotifications.length > 0 ? (
+              <>
+                <Text style={styles.sectionLabel}>RECENT ACTIVITY</Text>
 
-              {visibleNotifications.map(item => {
-                const iconColor = getNotificationColor(item.type);
+                {visibleNotifications.map((item) => {
+                  const iconColor = getNotificationColor(item.type);
 
-                return (
-                  <Pressable
-                    key={item.id}
-                    onPress={() => handleNotificationPress(item)}
-                    style={[
-                      styles.notificationCard,
-                      item.unread && styles.notificationCardUnread,
-                    ]}
-                  >
-                    <View
-                      style={[
-                        styles.notificationIcon,
-                        {
-                          backgroundColor: `${iconColor}18`,
-                        },
+                  return (
+                    <Pressable
+                      key={item.id}
+                      onPress={() => handlePress(item)}
+                      style={({ pressed }) => [
+                        styles.notificationCard,
+                        item.unread && styles.notificationCardUnread,
+                        pressed && styles.pressed,
                       ]}
                     >
-                      <Ionicons
-                        name={getNotificationIcon(item.type)}
-                        size={21}
-                        color={iconColor}
-                      />
-                    </View>
-
-                    <View style={styles.notificationContent}>
-                      <View style={styles.notificationTitleRow}>
-                        <Text
-                          style={[
-                            styles.notificationTitle,
-                            item.unread &&
-                              styles.notificationTitleUnread,
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {item.title}
-                        </Text>
-
-                        {item.unread && (
-                          <View style={styles.unreadDot} />
-                        )}
+                      <View
+                        style={[
+                          styles.notificationIcon,
+                          { backgroundColor: `${iconColor}1A` },
+                        ]}
+                      >
+                        <Feather
+                          name={getNotificationIcon(item.type)}
+                          size={19}
+                          color={iconColor}
+                        />
                       </View>
 
-                      <Text
-                        style={styles.notificationMessage}
-                        numberOfLines={2}
-                      >
-                        {item.message}
-                      </Text>
+                      <View style={styles.notificationContent}>
+                        <View style={styles.notificationTitleRow}>
+                          <Text
+                            style={[
+                              styles.notificationTitle,
+                              item.unread && styles.notificationTitleUnread,
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {item.title}
+                          </Text>
+                          {item.unread && <View style={styles.unreadDot} />}
+                        </View>
 
-                      <Text style={styles.notificationTime}>
-                        {item.time}
-                      </Text>
-                    </View>
+                        <Text style={styles.notificationMessage} numberOfLines={2}>
+                          {item.message}
+                        </Text>
+                      </View>
 
-                    <Ionicons
-                      name="chevron-forward"
-                      size={17}
-                      color={COLORS.muted}
-                      style={styles.notificationChevron}
-                    />
-                  </Pressable>
-                );
-              })}
-
-              <View style={styles.bottomNote}>
-                <Ionicons
-                  name="shield-checkmark-outline"
-                  size={15}
-                  color={COLORS.muted}
-                />
-
-                <Text style={styles.bottomNoteText}>
-                  You're up to date with your EntStream activity
-                </Text>
-              </View>
-            </>
-          ) : (
-            <View style={styles.emptyState}>
-              <View style={styles.emptyIconOuter}>
-                <View style={styles.emptyIconInner}>
-                  <Ionicons
-                    name="notifications-off-outline"
-                    size={35}
-                    color={COLORS.orange}
-                  />
+                      <Feather
+                        name="chevron-right"
+                        size={16}
+                        color={COLORS.textTertiary}
+                        style={styles.notificationChevron}
+                      />
+                    </Pressable>
+                  );
+                })}
+              </>
+            ) : (
+              <View style={styles.emptyState}>
+                <View style={styles.emptyIconOuter}>
+                  <Feather name="bell-off" size={32} color={COLORS.primary} />
                 </View>
-              </View>
-
-              <Text style={styles.emptyTitle}>
-                {activeFilter === "Unread"
-                  ? "No unread notifications"
-                  : "No notifications yet"}
-              </Text>
-
-              <Text style={styles.emptyDescription}>
-                {activeFilter === "Unread"
-                  ? "You're all caught up. New activity will appear here."
-                  : "When something happens on EntStream, you'll see it here."}
-              </Text>
-
-              {activeFilter === "Unread" &&
-                notifications.length > 0 && (
+                <Text style={styles.emptyTitle}>
+                  {activeFilter === 'Unread' ? 'No unread notifications' : 'No notifications yet'}
+                </Text>
+                <Text style={styles.emptyDescription}>
+                  {activeFilter === 'Unread'
+                    ? "You're all caught up. New activity will appear here."
+                    : "When something happens on EntStream, you'll see it here."}
+                </Text>
+                {activeFilter === 'Unread' && notifications.length > 0 && (
                   <Pressable
-                    onPress={() => setActiveFilter("All")}
-                    style={styles.emptyAction}
+                    onPress={() => setActiveFilter('All')}
+                    style={({ pressed }) => [
+                      styles.emptyAction,
+                      pressed && styles.pressed,
+                    ]}
                   >
-                    <Text style={styles.emptyActionText}>
-                      View all notifications
-                    </Text>
-
-                    <Ionicons
-                      name="arrow-forward"
-                      size={16}
-                      color={COLORS.background}
-                    />
+                    <Text style={styles.emptyActionText}>View all notifications</Text>
+                    <Feather name="arrow-right" size={15} color={COLORS.textInverse} />
                   </Pressable>
                 )}
-            </View>
-          )}
-        </ScrollView>
+              </View>
+            )}
+          </ScrollView>
+        )}
       </View>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-  },
-  container: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-    paddingTop: Platform.OS === "android" ? 8 : 0,
-  },
+  safeArea: { flex: 1, backgroundColor: COLORS.background },
+  container: { flex: 1, backgroundColor: COLORS.background },
   header: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 18,
-    paddingTop: 10,
-    paddingBottom: 20,
+    flexDirection: 'row', alignItems: 'center', paddingHorizontal: SCREEN.paddingX,
+    paddingTop: SPACING.sm, paddingBottom: SPACING.lg,
   },
   backButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 13,
+    width: 40, height: 40, borderRadius: RADIUS.md, backgroundColor: COLORS.surface,
+    borderWidth: 1, borderColor: COLORS.border, alignItems: 'center',
+    justifyContent: 'center', marginRight: SPACING.sm + 2, flexShrink: 0,
   },
-  headerTitleContainer: {
-    flex: 1,
-  },
-  headerTitle: {
-    color: COLORS.white,
-    fontSize: 21,
-    fontWeight: "800",
-    letterSpacing: -0.5,
-  },
+  headerTitleContainer: { flex: 1 },
+  headerTitle: { ...TYPOGRAPHY.h2, color: COLORS.textPrimary },
   summaryCard: {
-    marginHorizontal: 18,
-    marginBottom: 22,
-    minHeight: 86,
-    borderRadius: 18,
-    paddingHorizontal: 15,
-    paddingVertical: 15,
-    backgroundColor: "#17140F",
-    borderWidth: 1,
-    borderColor: "#4A3019",
-    flexDirection: "row",
-    alignItems: "center",
+    marginHorizontal: SCREEN.paddingX, marginBottom: SPACING.lg, minHeight: 84,
+    borderRadius: RADIUS.lg, paddingHorizontal: SPACING.md, paddingVertical: SPACING.md,
+    backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.primaryBorder,
+    flexDirection: 'row', alignItems: 'center',
   },
   summaryIcon: {
-    width: 46,
-    height: 46,
-    borderRadius: 15,
-    backgroundColor: "#352414",
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 12,
+    width: 44, height: 44, borderRadius: 10, backgroundColor: COLORS.primaryMuted,
+    alignItems: 'center', justifyContent: 'center', marginRight: SPACING.sm + 2,
+    alignSelf: 'center', flexShrink: 0,
   },
-  summaryTextContainer: {
-    flex: 1,
-  },
-  summaryTitle: {
-    color: COLORS.white,
-    fontSize: 15,
-    fontWeight: "800",
-  },
-  summarySubtitle: {
-    color: COLORS.secondary,
-    fontSize: 11,
-    marginTop: 5,
-  },
+  summaryTextContainer: { flex: 1 },
+  summaryTitle: { ...TYPOGRAPHY.body, fontWeight: '700', color: COLORS.textPrimary },
+  summarySubtitle: { ...TYPOGRAPHY.caption, color: COLORS.textSecondary, marginTop: 4 },
   summaryCount: {
-    minWidth: 29,
-    height: 29,
-    paddingHorizontal: 7,
-    borderRadius: 10,
-    backgroundColor: COLORS.orange,
-    alignItems: "center",
-    justifyContent: "center",
-    marginLeft: 8,
+    minWidth: 28, height: 28, paddingHorizontal: SPACING.xs, borderRadius: RADIUS.sm,
+    backgroundColor: COLORS.primary, alignItems: 'center', justifyContent: 'center',
+    marginLeft: SPACING.sm, alignSelf: 'center', flexShrink: 0,
   },
-  summaryCountText: {
-    color: COLORS.background,
-    fontSize: 13,
-    fontWeight: "900",
-  },
+  summaryCountText: { ...TYPOGRAPHY.label, color: COLORS.textInverse, fontWeight: '800' },
   filterHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 18,
-    marginBottom: 17,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    paddingHorizontal: SCREEN.paddingX, marginBottom: SPACING.md,
   },
-  filterTabs: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
+  filterTabs: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
   filterButton: {
-    minHeight: 35,
-    paddingHorizontal: 15,
-    borderRadius: 11,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.surface,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 7,
+    minHeight: 34, paddingHorizontal: SPACING.md, borderRadius: RADIUS.sm,
+    borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACING.xs,
   },
-  filterButtonActive: {
-    backgroundColor: COLORS.orange,
-    borderColor: COLORS.orange,
-  },
-  filterText: {
-    color: COLORS.secondary,
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  filterTextActive: {
-    color: COLORS.background,
-  },
+  filterButtonActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  filterText: { ...TYPOGRAPHY.label, color: COLORS.textSecondary },
+  filterTextActive: { color: COLORS.textInverse },
   filterBadge: {
-    minWidth: 17,
-    height: 17,
-    borderRadius: 6,
-    paddingHorizontal: 4,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "#29221A",
+    minWidth: 16, height: 16, borderRadius: RADIUS.xs, paddingHorizontal: 3,
+    alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.primaryMuted,
   },
-  filterBadgeText: {
-    color: COLORS.orange,
-    fontSize: 9,
-    fontWeight: "900",
-  },
-  markAllButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingVertical: 7,
-  },
-  markAllText: {
-    color: COLORS.orange,
-    fontSize: 10,
-    fontWeight: "700",
-  },
-  disabledText: {
-    color: COLORS.muted,
-  },
-  scrollView: {
-    flex: 1,
-  },
-  scrollContent: {
-    paddingHorizontal: 18,
-    paddingBottom: 35,
-    flexGrow: 1,
-  },
-  sectionLabel: {
-    color: COLORS.muted,
-    fontSize: 10,
-    fontWeight: "800",
-    letterSpacing: 1.3,
-    marginBottom: 12,
-  },
+  filterBadgeActive: { backgroundColor: 'rgba(11,12,14,0.18)' },
+  filterBadgeText: { fontSize: 9, fontWeight: '800', color: COLORS.primary },
+  filterBadgeTextActive: { color: COLORS.textInverse },
+  markAllButton: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: SPACING.xs },
+  markAllText: { ...TYPOGRAPHY.caption, fontWeight: '700', color: COLORS.primary },
+  disabledText: { color: COLORS.textTertiary },
+  scrollView: { flex: 1 },
+  scrollContent: { paddingHorizontal: SCREEN.paddingX, flexGrow: 1 },
+  sectionLabel: { ...TYPOGRAPHY.label, color: COLORS.textTertiary, marginBottom: SPACING.sm, letterSpacing: 0.6 },
   notificationCard: {
-    minHeight: 91,
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 12,
-    paddingVertical: 13,
-    marginBottom: 9,
-    borderRadius: 16,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    minHeight: 88, flexDirection: 'row', alignItems: 'center', paddingHorizontal: SPACING.sm + 2,
+    paddingVertical: SPACING.sm + 2, marginBottom: SPACING.xs + 2, borderRadius: RADIUS.md,
+    backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border,
   },
-  notificationCardUnread: {
-    backgroundColor: "#15130F",
-    borderColor: "#49321C",
-  },
+  notificationCardUnread: { backgroundColor: COLORS.surfaceRaised, borderColor: COLORS.primaryBorder },
   notificationIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 12,
+    width: 42, height: 42, borderRadius: 10, // <--- Changed from RADIUS.md (12) to 10 for a tighter, cleaner square
+    alignItems: 'center', justifyContent: 'center', marginRight: SPACING.sm + 2,
+    alignSelf: 'center', flexShrink: 0,
   },
-  notificationContent: {
-    flex: 1,
-    minWidth: 0,
-  },
-  notificationTitleRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 5,
-  },
-  notificationTitle: {
-    flex: 1,
-    color: "#D5D6DA",
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  notificationTitleUnread: {
-    color: COLORS.white,
-  },
-  unreadDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: COLORS.orange,
-    marginLeft: 8,
-  },
-  notificationMessage: {
-    color: COLORS.secondary,
-    fontSize: 11,
-    lineHeight: 16,
-  },
-  notificationTime: {
-    color: COLORS.muted,
-    fontSize: 10,
-    marginTop: 7,
-    fontWeight: "600",
-  },
-  notificationChevron: {
-    marginLeft: 7,
-  },
-  bottomNote: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 7,
-    paddingTop: 19,
-    paddingBottom: 12,
-  },
-  bottomNoteText: {
-    color: COLORS.muted,
-    fontSize: 10,
-  },
+  notificationContent: { flex: 1, minWidth: 0 },
+  notificationTitleRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
+  notificationTitle: { flex: 1, ...TYPOGRAPHY.bodySm, color: COLORS.textSecondary, fontWeight: '600' },
+  notificationTitleUnread: { color: COLORS.textPrimary, fontWeight: '700' },
+  unreadDot: { width: 7, height: 7, borderRadius: RADIUS.pill, backgroundColor: COLORS.primary, marginLeft: SPACING.xs },
+  notificationMessage: { ...TYPOGRAPHY.caption, color: COLORS.textSecondary, lineHeight: 16 },
+  notificationChevron: { marginLeft: SPACING.xs, alignSelf: 'center', flexShrink: 0 },
   emptyState: {
-    flex: 1,
-    minHeight: 390,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 28,
+    flex: 1, minHeight: 380, alignItems: 'center', justifyContent: 'center', paddingHorizontal: SPACING.xl,
   },
   emptyIconOuter: {
-    width: 100,
-    height: 100,
-    borderRadius: 32,
-    backgroundColor: "#1C1711",
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 23,
+    width: 96, height: 96, borderRadius: 24, backgroundColor: COLORS.primaryMuted,
+    alignItems: 'center', justifyContent: 'center', marginBottom: SPACING.lg,
   },
-  emptyIconInner: {
-    width: 72,
-    height: 72,
-    borderRadius: 24,
-    backgroundColor: "#302216",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  emptyTitle: {
-    color: COLORS.white,
-    fontSize: 18,
-    fontWeight: "800",
-    textAlign: "center",
-  },
+  emptyTitle: { ...TYPOGRAPHY.h3, color: COLORS.textPrimary, textAlign: 'center' },
   emptyDescription: {
-    color: COLORS.secondary,
-    fontSize: 12,
-    lineHeight: 19,
-    textAlign: "center",
-    marginTop: 9,
-    maxWidth: 260,
+    ...TYPOGRAPHY.bodySm, color: COLORS.textSecondary, lineHeight: 19,
+    textAlign: 'center', marginTop: SPACING.xs, maxWidth: 260,
   },
   emptyAction: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    backgroundColor: COLORS.orange,
-    paddingHorizontal: 17,
-    height: 42,
-    borderRadius: 12,
-    marginTop: 20,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACING.xs,
+    backgroundColor: COLORS.primary, paddingHorizontal: SPACING.md, height: 42,
+    borderRadius: RADIUS.md, marginTop: SPACING.lg,
   },
-  emptyActionText: {
-    color: COLORS.background,
-    fontSize: 12,
-    fontWeight: "800",
-  },
+  emptyActionText: { ...TYPOGRAPHY.label, color: COLORS.textInverse, fontWeight: '800' },
+  loadingState: { flex: 1, alignItems: 'center', justifyContent: 'center', marginTop: 50 },
+  loadingText: { ...TYPOGRAPHY.bodySm, color: COLORS.textSecondary, marginTop: SPACING.sm },
+  pressed: { opacity: 0.85 },
 });

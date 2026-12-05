@@ -1,0 +1,34 @@
+What you must do next when you close a year
+After running close_financial_year on December 31:
+
+Create the new FinancialYear in admin:
+
+name: FY2027
+
+start_date: 2027-01-01
+
+end_date: 2027-12-31
+
+is_active: True
+
+is_closed: False
+
+Create its 12 accounting periods in admin (Jan 2027 through Dec 2027, all OPEN), or use the shell one-liner from earlier with range(1, 13) and year 2027.
+
+Mark FY2026 is_active=False in admin so only one year is active.
+
+If you skip steps 2 or 3, postings dated in 2027 will fail with "no accounting period covers 2027-01-05". Do them the same day you close the prior year.
+
+What still remains
+The system is now feature-complete for a school accounting operation. The remaining work is operational, not code:
+
+Backups — automated daily mysqldump. Non-negotiable before real money flows.
+
+Parallel run — 30 days of reconciliation with your existing process.
+
+HTTPS — before exposing parent-facing endpoints.
+
+Opening balances — services.post_student_opening_balances() for real students with carried-over balances.
+
+Say "continue" and I will write the bulk opening balances command (CSV-driven, idempotent, dry-run-first) — so if you have hundreds of students to seed before the parallel run, you can do it in one operation instead of clicking through admin.
+

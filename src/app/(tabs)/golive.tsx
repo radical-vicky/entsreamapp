@@ -1,5 +1,9 @@
-
-import { useCallback, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import {
@@ -16,10 +20,14 @@ import {
   Image,
   Alert,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
+import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { COLORS, SPACING } from '../../theme';
+import { COLORS, RADIUS, SCREEN, SPACING, TYPOGRAPHY } from '../../theme';
 import { useAlert } from '../../lib/alert';
 import { supabase } from '../../lib/supabase';
 import { setLiveSession } from '../../lib/liveSession';
@@ -38,6 +46,17 @@ type ActiveSession = {
   room_name: string;
 };
 
+type WalletBalance = {
+  free_seconds: number;
+  paid_seconds: number;
+};
+
+type EligibilityResult = {
+  ageVerified: boolean;
+  error: string;
+  activeSession: ActiveSession | null;
+};
+
 async function readFunctionError(error: any): Promise<FunctionErrorInfo> {
   let message = error?.message || '';
   let code: string | undefined;
@@ -49,23 +68,16 @@ async function readFunctionError(error: any): Promise<FunctionErrorInfo> {
 
     if (response) {
       const responseCopy =
-        typeof response.clone === 'function'
-          ? response.clone()
-          : response;
+        typeof response.clone === 'function' ? response.clone() : response;
 
       if (typeof responseCopy.json === 'function') {
         const body = await responseCopy.json();
-
         code = body?.code || body?.error_code;
-        message =
-          body?.error ||
-          body?.message ||
-          body?.details ||
-          message;
+        message = body?.error || body?.message || body?.details || message;
       }
     }
   } catch {
-    // Retain the original function error if its response is not JSON.
+    // Keep the original function error.
   }
 
   return {
@@ -75,10 +87,7 @@ async function readFunctionError(error: any): Promise<FunctionErrorInfo> {
   };
 }
 
-function getFriendlyLiveError(
-  error: any,
-  fallback: string
-): string {
+function getFriendlyLiveError(error: any, fallback: string): string {
   const message = String(error?.message || error || '').toLowerCase();
   const code = String(error?.code || '').toLowerCase();
   const status = Number(error?.status || 0);
@@ -152,31 +161,19 @@ function getFriendlyLiveError(
     return fallback;
   }
 
+  const originalMessage = String(error?.message || '');
   const safeMessages = [
     'please sign in again before starting your live.',
     'please sign in before starting a live stream.',
-    'could not read the selected thumbnail.',
-    'the selected thumbnail is empty.',
-    'thumbnail upload failed:',
     'your stream title must contain at least 3 characters.',
     'type a category or pick a suggestion.',
   ];
-
-  const originalMessage = String(error?.message || '');
 
   if (
     safeMessages.some((item) =>
       originalMessage.toLowerCase().startsWith(item)
     )
   ) {
-    if (
-      originalMessage
-        .toLowerCase()
-        .startsWith('thumbnail upload failed:')
-    ) {
-      return 'We could not upload your thumbnail. Please try another image.';
-    }
-
     return originalMessage;
   }
 
@@ -185,10 +182,20 @@ function getFriendlyLiveError(
 
 export default function GoLiveScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { showAlert } = useAlert();
 
-  // Prevent multiple simultaneous start/resume requests.
   const actionInProgressRef = useRef(false);
+
+  const [cameraPermission, requestCameraPermission] =
+    useCameraPermissions();
+
+  const [cameraFacing, setCameraFacing] = useState<'front' | 'back'>('front');
+  const [cameraKey, setCameraKey] = useState(0);
+  const [cameraReady, setCameraReady] = useState(false);
+  const [cameraStarting, setCameraStarting] = useState(false);
+  const [screenFocused, setScreenFocused] = useState(true);
+  const [cameraError, setCameraError] = useState(false);
 
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('');
@@ -206,8 +213,125 @@ export default function GoLiveScreen() {
   const [activeSession, setActiveSession] =
     useState<ActiveSession | null>(null);
 
+  const [wallet, setWallet] = useState<WalletBalance | null>(null);
+  const [walletLoading, setWalletLoading] = useState(true);
+
+  const totalSeconds =
+    Number(wallet?.free_seconds || 0) + Number(wallet?.paid_seconds || 0);
+  const availableMinutes = Math.floor(totalSeconds / 60);
+
+  useEffect(() => {
+    if (!screenFocused || !cameraPermission?.granted) {
+      setCameraReady(false);
+      setCameraStarting(false);
+      return;
+    }
+
+    setCameraReady(false);
+    setCameraError(false);
+    setCameraStarting(true);
+
+    const timeout = setTimeout(() => {
+      setCameraStarting((current) => {
+        if (!current) return false;
+        return true;
+      });
+    }, 10000);
+
+    return () => clearTimeout(timeout);
+  }, [screenFocused, cameraPermission?.granted, cameraFacing, cameraKey]);
+
+  const handleCameraReady = useCallback(() => {
+    setCameraReady(true);
+    setCameraStarting(false);
+    setCameraError(false);
+  }, []);
+
+  const handleCameraMountError = useCallback((event: any) => {
+    console.warn('ENTSTREAM CAMERA MOUNT ERROR:', event);
+
+    setCameraReady(false);
+    setCameraStarting(false);
+    setCameraError(true);
+  }, []);
+
+  const retryCamera = useCallback(async () => {
+    try {
+      setCameraReady(false);
+      setCameraError(false);
+      setCameraStarting(true);
+
+      if (!cameraPermission?.granted) {
+        const permission = await requestCameraPermission();
+
+        if (!permission.granted) {
+          setCameraStarting(false);
+          showAlert({
+            type: 'error',
+            title: 'Camera Permission Required',
+            message:
+              'Allow EntStream to use your camera in your phone settings, then try again.',
+          });
+          return;
+        }
+      }
+
+      setCameraKey((current) => current + 1);
+    } catch (error) {
+      console.warn('CAMERA RETRY FAILED:', error);
+      setCameraStarting(false);
+      setCameraError(true);
+    }
+  }, [cameraPermission?.granted, requestCameraPermission, showAlert]);
+
+  const findActiveSession = useCallback(
+    async (userId: string): Promise<ActiveSession | null> => {
+      const { data, error } = await supabase
+        .from('live_sessions')
+        .select('id, title, room_name')
+        .eq('creator_id', userId)
+        .eq('status', 'live')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      return (data as ActiveSession | null) || null;
+    },
+    []
+  );
+
+  const loadWallet = useCallback(async (userId: string) => {
+    setWalletLoading(true);
+
+    try {
+      const { data, error } = await supabase
+        .from('minute_wallets')
+        .select('free_seconds, paid_seconds')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      setWallet(
+        data
+          ? {
+              free_seconds: Number(data.free_seconds || 0),
+              paid_seconds: Number(data.paid_seconds || 0),
+            }
+          : null
+      );
+    } catch (error) {
+      console.warn('WALLET BALANCE CHECK FAILED:', error);
+      setWallet(null);
+    } finally {
+      setWalletLoading(false);
+    }
+  }, []);
+
   const loadEligibility = useCallback(
-    async (isCurrent: () => boolean = () => true) => {
+    async (isCurrent: () => boolean = () => true): Promise<EligibilityResult> => {
       if (isCurrent()) {
         setCheckingEligibility(true);
         setEligibilityError('');
@@ -218,73 +342,57 @@ export default function GoLiveScreen() {
           await supabase.auth.getUser();
 
         if (authError || !authData.user) {
-          throw new Error(
-            'Please sign in before starting a live stream.'
-          );
+          throw new Error('Please sign in before starting a live stream.');
         }
 
         const userId = authData.user.id;
 
-        const { data: activeLiveSession, error: activeLiveError } =
-          await supabase
-            .from('live_sessions')
-            .select('id, title, room_name')
-            .eq('creator_id', userId)
-            .eq('status', 'live')
-            .maybeSingle();
-
-        if (activeLiveError) {
-          throw activeLiveError;
-        }
-
-        const { data: profile, error: profileError } =
-          await supabase
+        const [existingLive, profileResult] = await Promise.all([
+          findActiveSession(userId),
+          supabase
             .from('profiles')
             .select('age_verified')
             .eq('id', userId)
-            .maybeSingle();
+            .maybeSingle(),
+        ]);
 
-        if (profileError) {
-          throw profileError;
-        }
+        if (profileResult.error) throw profileResult.error;
 
         const currentAgeVerified =
-          profile?.age_verified === true;
+          profileResult.data?.age_verified === true;
 
         if (isCurrent()) {
-          setActiveSession(
-            (activeLiveSession as ActiveSession | null) || null
-          );
-
-          if (activeLiveSession?.title) {
-            setTitle(activeLiveSession.title);
+          setActiveSession(existingLive);
+          if (existingLive?.title) {
+            setTitle(existingLive.title);
           }
-
           setAgeVerified(currentAgeVerified);
           setEligibilityError('');
         }
 
+        void loadWallet(userId);
+
         return {
           ageVerified: currentAgeVerified,
           error: '',
+          activeSession: existingLive,
         };
-      } catch (error: any) {
-        console.error(
-          'BROADCAST ELIGIBILITY CHECK FAILED:',
-          error
-        );
+      } catch (error) {
+        console.error('BROADCAST ELIGIBILITY CHECK FAILED:', error);
 
         const message =
-          'We could not check your broadcasting eligibility. Please check your connection and try again.';
+          'We could not check your account right now. Please check your internet connection and try again.';
 
         if (isCurrent()) {
           setEligibilityError(message);
           setAgeVerified(false);
+          setActiveSession(null);
         }
 
         return {
           ageVerified: false,
           error: message,
+          activeSession: null,
         };
       } finally {
         if (isCurrent()) {
@@ -292,20 +400,56 @@ export default function GoLiveScreen() {
         }
       }
     },
-    []
+    [findActiveSession, loadWallet]
   );
 
   useFocusEffect(
     useCallback(() => {
       let isFocused = true;
 
+      setScreenFocused(true);
+      setCameraError(false);
+      setCameraReady(false);
+
       void loadEligibility(() => isFocused);
 
       return () => {
         isFocused = false;
+        setScreenFocused(false);
+        setCameraReady(false);
       };
     }, [loadEligibility])
   );
+
+  const ensureCameraPermission = async (): Promise<boolean> => {
+    try {
+      if (cameraPermission?.granted) return true;
+
+      const permission = await requestCameraPermission();
+
+      if (!permission.granted) {
+        showAlert({
+          type: 'error',
+          title: 'Camera Permission Required',
+          message:
+            'Allow EntStream to use your camera before starting a broadcast. You can enable camera access in your phone settings.',
+        });
+        return false;
+      }
+
+      setCameraError(false);
+      return true;
+    } catch (error) {
+      console.error('CAMERA PERMISSION ERROR:', error);
+      showAlert({
+        type: 'error',
+        title: 'Camera Unavailable',
+        message:
+          'We could not access your camera. Please check your phone permissions and try again.',
+      });
+      return false;
+    }
+  };
 
   const pickThumbnail = async () => {
     try {
@@ -326,33 +470,18 @@ export default function GoLiveScreen() {
         quality: 0.85,
       });
 
-      if (result.canceled || !result.assets?.length) {
-        return;
-      }
+      if (result.canceled || !result.assets?.length) return;
 
       const selected = result.assets[0];
 
-      if (
-        selected.fileSize &&
-        selected.fileSize > 5 * 1024 * 1024
-      ) {
-        Alert.alert(
-          'Image too large',
-          'Choose an image smaller than 5 MB.'
-        );
+      if (selected.fileSize && selected.fileSize > 5 * 1024 * 1024) {
+        Alert.alert('Image too large', 'Choose an image smaller than 5 MB.');
         return;
       }
 
-      const allowedTypes = [
-        'image/jpeg',
-        'image/png',
-        'image/webp',
-      ];
+      const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
 
-      if (
-        selected.mimeType &&
-        !allowedTypes.includes(selected.mimeType)
-      ) {
+      if (selected.mimeType && !allowedTypes.includes(selected.mimeType)) {
         Alert.alert(
           'Unsupported image',
           'Please choose a JPG, PNG, or WebP image.'
@@ -361,9 +490,8 @@ export default function GoLiveScreen() {
       }
 
       setThumbnailAsset(selected);
-    } catch (error: any) {
+    } catch (error) {
       console.error('THUMBNAIL PICKER ERROR:', error);
-
       Alert.alert(
         'Unable to select image',
         'We could not open your photos. Please try again.'
@@ -371,8 +499,89 @@ export default function GoLiveScreen() {
     }
   };
 
-  const removeThumbnail = () => {
-    setThumbnailAsset(null);
+  const uploadThumbnail = async (): Promise<string | null> => {
+    if (!thumbnailAsset) return null;
+
+    const { data: authData, error: authError } =
+      await supabase.auth.getUser();
+
+    if (authError || !authData.user) {
+      throw new Error('Please sign in again before starting your live.');
+    }
+
+    const imageResponse = await fetch(thumbnailAsset.uri);
+
+    if (!imageResponse.ok) {
+      throw new Error('Could not read the selected thumbnail.');
+    }
+
+    const fileName = (thumbnailAsset.fileName || thumbnailAsset.uri)
+      .split('?')[0]
+      .toLowerCase();
+
+    const extensionMatch = fileName.match(/\.(jpe?g|png|webp)$/);
+
+    let mimeType = thumbnailAsset.mimeType?.toLowerCase() || '';
+
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+      const extension = extensionMatch?.[1];
+
+      mimeType =
+        extension === 'png'
+          ? 'image/png'
+          : extension === 'webp'
+            ? 'image/webp'
+            : 'image/jpeg';
+    }
+
+    const extension =
+      mimeType === 'image/png'
+        ? 'png'
+        : mimeType === 'image/webp'
+          ? 'webp'
+          : 'jpg';
+
+    const imageBuffer = await imageResponse.arrayBuffer();
+
+    if (!imageBuffer.byteLength) {
+      throw new Error('The selected thumbnail is empty.');
+    }
+
+    const thumbnailPath = `${authData.user.id}/${Date.now()}.${extension}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from('stream-thumbnails')
+      .upload(thumbnailPath, imageBuffer, {
+        contentType: mimeType,
+        upsert: true,
+      });
+
+    if (uploadError) {
+      console.error('THUMBNAIL UPLOAD FAILED:', uploadError);
+      throw new Error('Thumbnail upload failed.');
+    }
+
+    const { data: publicImage } = supabase.storage
+      .from('stream-thumbnails')
+      .getPublicUrl(thumbnailPath);
+
+    return publicImage.publicUrl;
+  };
+
+  const validateLiveResponse = (data: any) => {
+    if (
+      !data?.token ||
+      !data?.serverUrl ||
+      !data?.sessionId ||
+      !data?.roomName ||
+      !data?.usageId ||
+      data?.role !== 'creator'
+    ) {
+      console.error('LIVEKIT RETURNED INCOMPLETE DATA:', data);
+      throw new Error(
+        "We couldn't prepare your broadcast. Please try again shortly."
+      );
+    }
   };
 
   const handleResumeLive = async () => {
@@ -388,6 +597,9 @@ export default function GoLiveScreen() {
     setCheckingEligibility(true);
 
     try {
+      const cameraReadyForBroadcast = await ensureCameraPermission();
+      if (!cameraReadyForBroadcast) return;
+
       const { data, error } = await supabase.functions.invoke(
         'livekit-token',
         {
@@ -414,23 +626,7 @@ export default function GoLiveScreen() {
         );
       }
 
-      if (
-        !data?.token ||
-        !data?.serverUrl ||
-        !data?.sessionId ||
-        !data?.roomName ||
-        !data?.usageId ||
-        data?.role !== 'creator'
-      ) {
-        console.error(
-          'LIVEKIT RESUME RETURNED INCOMPLETE DATA:',
-          data
-        );
-
-        throw new Error(
-          "We couldn't reconnect you to your existing broadcast. Please try again."
-        );
-      }
+      validateLiveResponse(data);
 
       setLiveSession({
         token: data.token,
@@ -469,42 +665,35 @@ export default function GoLiveScreen() {
   };
 
   const handleStartLive = async () => {
-    if (
-      checkingEligibility ||
-      actionInProgressRef.current
-    ) {
-      return;
-    }
-
-    if (title.trim().length < 3) {
-      showAlert({
-        type: 'error',
-        title: 'Invalid Title',
-        message:
-          'Your stream title must contain at least 3 characters.',
-      });
-      return;
-    }
-
-    if (!category.trim()) {
-      showAlert({
-        type: 'error',
-        title: 'Missing Category',
-        message: 'Type a category or pick a suggestion.',
-      });
-      return;
-    }
+    if (checkingEligibility || actionInProgressRef.current) return;
 
     actionInProgressRef.current = true;
+    setCheckingEligibility(true);
 
     try {
+      const cameraReadyForBroadcast = await ensureCameraPermission();
+      if (!cameraReadyForBroadcast) return;
+
       const eligibility = await loadEligibility();
 
       if (eligibility.error) {
         showAlert({
           type: 'error',
-          title: 'Eligibility Check Failed',
+          title: 'Account Check Failed',
           message: eligibility.error,
+        });
+        return;
+      }
+
+      if (eligibility.activeSession) {
+        setActiveSession(eligibility.activeSession);
+        setTitle(eligibility.activeSession.title || '');
+
+        showAlert({
+          type: 'info',
+          title: 'You Already Have a Live',
+          message:
+            'Your broadcast is still active. Resume your existing live session instead of starting another one.',
         });
         return;
       }
@@ -514,112 +703,58 @@ export default function GoLiveScreen() {
         return;
       }
 
-      setCheckingEligibility(true);
-
-      let thumbnailUrl: string | null = null;
-
-      if (thumbnailAsset) {
-        const { data: authData, error: authError } =
-          await supabase.auth.getUser();
-
-        if (authError || !authData.user) {
-          throw new Error(
-            'Please sign in again before starting your live.'
-          );
-        }
-
-        const imageResponse = await fetch(thumbnailAsset.uri);
-
-        if (!imageResponse.ok) {
-          throw new Error(
-            'Could not read the selected thumbnail.'
-          );
-        }
-
-        const fileName = (
-          thumbnailAsset.fileName || thumbnailAsset.uri
-        )
-          .split('?')[0]
-          .toLowerCase();
-
-        const extensionMatch =
-          fileName.match(/\.(jpe?g|png|webp)$/);
-
-        let mimeType =
-          thumbnailAsset.mimeType?.toLowerCase() || '';
-
-        if (
-          ![
-            'image/jpeg',
-            'image/png',
-            'image/webp',
-          ].includes(mimeType)
-        ) {
-          const extension = extensionMatch?.[1];
-
-          mimeType =
-            extension === 'png'
-              ? 'image/png'
-              : extension === 'webp'
-                ? 'image/webp'
-                : 'image/jpeg';
-        }
-
-        const extension =
-          mimeType === 'image/png'
-            ? 'png'
-            : mimeType === 'image/webp'
-              ? 'webp'
-              : 'jpg';
-
-        const imageBuffer =
-          await imageResponse.arrayBuffer();
-
-        if (!imageBuffer.byteLength) {
-          throw new Error(
-            'The selected thumbnail is empty.'
-          );
-        }
-
-        const thumbnailPath =
-          `${authData.user.id}/${Date.now()}.${extension}`;
-
-        const { error: uploadError } =
-          await supabase.storage
-            .from('stream-thumbnails')
-            .upload(thumbnailPath, imageBuffer, {
-              contentType: mimeType,
-              upsert: true,
-            });
-
-        if (uploadError) {
-          console.error(
-            'THUMBNAIL UPLOAD FAILED:',
-            uploadError
-          );
-
-          throw new Error('Thumbnail upload failed.');
-        }
-
-        const { data: publicImage } =
-          supabase.storage
-            .from('stream-thumbnails')
-            .getPublicUrl(thumbnailPath);
-
-        thumbnailUrl = publicImage.publicUrl;
+      if (title.trim().length < 3) {
+        showAlert({
+          type: 'error',
+          title: 'Invalid Title',
+          message: 'Your stream title must contain at least 3 characters.',
+        });
+        return;
       }
 
-      const { data, error } =
-        await supabase.functions.invoke(
-          'livekit-token',
-          {
-            body: {
-              action: 'start',
-              title: title.trim(),
-              thumbnailUrl,
-            },
-          }
-        );
+      if (!category.trim()) {
+        showAlert({
+          type: 'error',
+          title: 'Missing Category',
+          message: 'Type a category or pick a suggestion.',
+        });
+        return;
+      }
+
+      const thumbnailUrl = await uploadThumbnail();
+
+      const { data: authData, error: authError } =
+        await supabase.auth.getUser();
+
+      if (authError || !authData.user) {
+        throw new Error('Please sign in again before starting your live.');
+      }
+
+      const latestLive = await findActiveSession(authData.user.id);
+
+      if (latestLive) {
+        setActiveSession(latestLive);
+        setTitle(latestLive.title || '');
+
+        showAlert({
+          type: 'info',
+          title: 'You Already Have a Live',
+          message:
+            'Your existing broadcast is still active. Choose RESUME LIVE to reconnect to it.',
+        });
+        return;
+      }
+
+      const { data, error } = await supabase.functions.invoke(
+        'livekit-token',
+        {
+          body: {
+            action: 'start',
+            title: title.trim(),
+            thumbnailUrl,
+          },
+        }
+      );
 
       if (error) {
         const details = await readFunctionError(error);
@@ -637,23 +772,7 @@ export default function GoLiveScreen() {
         );
       }
 
-      if (
-        !data?.token ||
-        !data?.serverUrl ||
-        !data?.sessionId ||
-        !data?.roomName ||
-        !data?.usageId ||
-        data?.role !== 'creator'
-      ) {
-        console.error(
-          'LIVEKIT START RETURNED INCOMPLETE DATA:',
-          data
-        );
-
-        throw new Error(
-          "We couldn't prepare your broadcast. Please try again shortly."
-        );
-      }
+      validateLiveResponse(data);
 
       setLiveSession({
         token: data.token,
@@ -692,25 +811,37 @@ export default function GoLiveScreen() {
   };
 
   const eligibilityMessage = () => {
-    if (checkingEligibility) {
-      return 'Checking your account eligibility...';
-    }
+    if (checkingEligibility) return 'Checking your account...';
+    if (eligibilityError) return eligibilityError;
 
-    if (eligibilityError) {
-      return eligibilityError;
+    if (activeSession) {
+      return 'Your broadcast is already active. Resume it to continue.';
     }
 
     if (!ageVerified) {
       return 'Complete age confirmation before broadcasting.';
     }
 
-    return 'Your account is eligible to broadcast. Your shared minute balance will be used while you are live.';
+    return 'Your account is eligible to broadcast.';
   };
 
-  const eligible = ageVerified;
+  const eligible = ageVerified && !eligibilityError;
+
+  const requestCamera = async () => {
+    await retryCamera();
+  };
+
+  const switchCamera = () => {
+    setCameraReady(false);
+    setCameraStarting(true);
+    setCameraError(false);
+    setCameraFacing((current) => (current === 'front' ? 'back' : 'front'));
+    setCameraKey((current) => current + 1);
+  };
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
+      {/* HEADER (matches profile / settings) */}
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Go Live</Text>
 
@@ -718,12 +849,9 @@ export default function GoLiveScreen() {
           onPress={() => router.back()}
           style={styles.closeBtn}
           accessibilityLabel="Close Go Live"
+          hitSlop={12}
         >
-          <Feather
-            name="x"
-            size={18}
-            color={COLORS.textSecondary}
-          />
+          <Feather name="x" size={22} color={COLORS.textPrimary} />
         </TouchableOpacity>
       </View>
 
@@ -736,101 +864,229 @@ export default function GoLiveScreen() {
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
         >
-          <View style={styles.previewBox}>
-            {thumbnailAsset ? (
+          {activeSession && (
+            <View style={styles.existingLiveCard}>
+              <View style={styles.existingLiveHeader}>
+                <View style={styles.liveIndicator}>
+                  <View style={styles.liveDot} />
+                  <Text style={styles.liveIndicatorText}>LIVE NOW</Text>
+                </View>
+                <Feather name="radio" size={20} color={COLORS.primary} />
+              </View>
+
+              <Text style={styles.existingLiveTitle}>
+                You already have an active broadcast
+              </Text>
+
+              <Text style={styles.existingLiveSubtitle}>
+                {activeSession.title || 'Your live broadcast'} is still active.
+                Resume this session instead of creating another one.
+              </Text>
+
+              <TouchableOpacity
+                style={styles.existingResumeButton}
+                onPress={handleResumeLive}
+                disabled={checkingEligibility}
+              >
+                <Feather name="play" size={16} color={COLORS.textInverse} />
+                <Text style={styles.existingResumeText}>
+                  RESUME EXISTING LIVE
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
+          <View style={styles.previewHeader}>
+            <View>
+              <Text style={styles.sectionTitle}>CAMERA PREVIEW</Text>
+              <Text style={styles.sectionSubtitle}>
+                Check your camera before going live
+              </Text>
+            </View>
+
+            <View style={styles.previewStatus}>
+              <View
+                style={[
+                  styles.previewStatusDot,
+                  !cameraReady && styles.previewStatusDotWaiting,
+                ]}
+              />
+              <Text
+                style={[
+                  styles.previewStatusText,
+                  !cameraReady && styles.previewStatusTextWaiting,
+                ]}
+              >
+                {cameraReady ? 'READY' : 'PREVIEW'}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.cameraBox}>
+            {screenFocused && cameraPermission?.granted && !cameraError ? (
+              <>
+                <CameraView
+                  key={`entstream-camera-${cameraKey}`}
+                  style={styles.cameraPreview}
+                  facing={cameraFacing}
+                  onCameraReady={handleCameraReady}
+                  onMountError={handleCameraMountError}
+                />
+
+                {!cameraReady && (
+                  <View style={styles.cameraLoadingOverlay}>
+                    <ActivityIndicator
+                      size="large"
+                      color={COLORS.primary}
+                    />
+                    <Text style={styles.cameraLoadingTitle}>
+                      Starting your camera
+                    </Text>
+                    <Text style={styles.cameraLoadingText}>
+                      Please wait while we connect to your camera.
+                    </Text>
+
+                    {cameraStarting && (
+                      <TouchableOpacity
+                        style={styles.cameraRetryButton}
+                        onPress={requestCamera}
+                      >
+                        <Text style={styles.cameraRetryText}>
+                          RESTART CAMERA
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                )}
+              </>
+            ) : thumbnailAsset && !cameraError ? (
               <Image
                 source={{ uri: thumbnailAsset.uri }}
-                style={styles.thumbnailPreviewImage}
-                resizeMode="contain"
+                style={styles.cameraPreview}
+                resizeMode="cover"
               />
             ) : (
-              <View style={styles.previewIcon}>
-                <Feather
-                  name="image"
-                  size={28}
-                  color={COLORS.primary}
-                />
+              <View style={styles.cameraPlaceholder}>
+                <View style={styles.cameraPlaceholderIcon}>
+                  <Feather name="video" size={28} color={COLORS.primary} />
+                </View>
+
+                <Text style={styles.cameraPlaceholderTitle}>
+                  {cameraError ? 'Camera unavailable' : 'Enable your camera'}
+                </Text>
+
+                <Text style={styles.cameraPlaceholderText}>
+                  {cameraError
+                    ? 'The camera could not start. Try restarting the preview.'
+                    : 'Allow camera access to see yourself before broadcasting.'}
+                </Text>
+
+                <TouchableOpacity
+                  style={styles.permissionButton}
+                  onPress={requestCamera}
+                >
+                  <Text style={styles.permissionButtonText}>
+                    {cameraError ? 'RETRY CAMERA' : 'ENABLE CAMERA'}
+                  </Text>
+                </TouchableOpacity>
               </View>
             )}
 
-            <View style={styles.thumbnailPreviewOverlay}>
-              <Text style={styles.previewTitle}>
-                {thumbnailAsset
-                  ? 'Live thumbnail selected'
-                  : 'Choose a live thumbnail'}
-              </Text>
-
-              <Text style={styles.previewSubtitle}>
-                {thumbnailAsset
-                  ? 'Viewers see this image until your camera connects.'
-                  : 'Add a 16:9 image to represent your live before your camera connects.'}
-              </Text>
-
-              <View style={styles.thumbnailActions}>
-                <TouchableOpacity
-                  style={styles.thumbnailActionButton}
-                  onPress={pickThumbnail}
-                  activeOpacity={0.85}
-                >
-                  <Feather
-                    name={thumbnailAsset ? 'edit-2' : 'upload'}
-                    size={15}
-                    color="#FFFFFF"
-                  />
-
-                  <Text style={styles.thumbnailActionText}>
-                    {thumbnailAsset
-                      ? 'Change image'
-                      : 'Upload thumbnail'}
-                  </Text>
-                </TouchableOpacity>
-
-                {thumbnailAsset && (
-                  <TouchableOpacity
-                    style={styles.thumbnailRemoveButton}
-                    onPress={removeThumbnail}
-                    activeOpacity={0.85}
-                  >
-                    <Feather
-                      name="trash-2"
-                      size={15}
-                      color="#FFFFFF"
-                    />
-                  </TouchableOpacity>
-                )}
+            {cameraReady && screenFocused && (
+              <View style={styles.cameraTopLabel}>
+                <View style={styles.cameraLiveDot} />
+                <Text style={styles.cameraTopLabelText}>CAMERA READY</Text>
               </View>
+            )}
+
+            {cameraReady && screenFocused && (
+              <TouchableOpacity
+                style={styles.flipButton}
+                onPress={switchCamera}
+                accessibilityLabel="Switch camera"
+              >
+                <Feather name="refresh-cw" size={18} color={COLORS.textPrimary} />
+              </TouchableOpacity>
+            )}
+
+            <View pointerEvents="none" style={styles.cameraBottom}>
+              <Text style={styles.cameraBottomTitle}>
+                {title.trim() || 'Your live broadcast'}
+              </Text>
+              <Text style={styles.cameraBottomSubtitle}>
+                {category.trim() || 'Choose a category'}
+              </Text>
             </View>
           </View>
+
+          <View style={styles.thumbnailRow}>
+            <View style={styles.thumbnailInfo}>
+              {thumbnailAsset ? (
+                <Image
+                  source={{ uri: thumbnailAsset.uri }}
+                  style={styles.thumbnailSmall}
+                />
+              ) : (
+                <View style={styles.thumbnailSmallPlaceholder}>
+                  <Feather name="image" size={17} color={COLORS.primary} />
+                </View>
+              )}
+
+              <View style={{ flex: 1 }}>
+                <Text style={styles.thumbnailTitle}>Live thumbnail</Text>
+                <Text style={styles.thumbnailSubtitle}>
+                  Optional image shown to viewers
+                </Text>
+              </View>
+            </View>
+
+            <TouchableOpacity
+              style={styles.thumbnailButton}
+              onPress={pickThumbnail}
+            >
+              <Text style={styles.thumbnailButtonText}>
+                {thumbnailAsset ? 'CHANGE' : 'ADD'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {thumbnailAsset && (
+            <TouchableOpacity
+              onPress={() => setThumbnailAsset(null)}
+              style={styles.removeThumbnail}
+            >
+              <Feather name="trash-2" size={13} color={COLORS.textTertiary} />
+              <Text style={styles.removeThumbnailText}>
+                Remove thumbnail
+              </Text>
+            </TouchableOpacity>
+          )}
 
           <Text style={styles.label}>STREAM TITLE</Text>
 
           <TextInput
             style={styles.input}
             placeholder="What's your stream about?"
-            placeholderTextColor="rgba(255,255,255,0.25)"
+            placeholderTextColor={COLORS.textTertiary}
             value={title}
             onChangeText={setTitle}
             maxLength={60}
           />
 
-          <Text style={styles.hint}>
-            {title.length}/60 characters
-          </Text>
+          <Text style={styles.hint}>{title.length}/60 characters</Text>
 
           <Text style={styles.label}>CATEGORY</Text>
 
           <TextInput
             style={styles.input}
             placeholder="Enter a category"
-            placeholderTextColor="rgba(255,255,255,0.25)"
+            placeholderTextColor={COLORS.textTertiary}
             value={category}
             onChangeText={setCategory}
             maxLength={30}
           />
 
-          <Text style={styles.suggestLabel}>
-            SUGGESTED CATEGORIES
-          </Text>
+          <Text style={styles.suggestLabel}>SUGGESTED CATEGORIES</Text>
 
           <ScrollView
             horizontal
@@ -840,10 +1096,7 @@ export default function GoLiveScreen() {
             {SUGGESTED.map((item) => (
               <TouchableOpacity
                 key={item}
-                style={[
-                  styles.chip,
-                  category === item && styles.chipActive,
-                ]}
+                style={[styles.chip, category === item && styles.chipActive]}
                 onPress={() => setCategory(item)}
               >
                 <Text
@@ -858,25 +1111,43 @@ export default function GoLiveScreen() {
             ))}
           </ScrollView>
 
-          <View style={styles.freeCard}>
-            <View style={styles.freeIcon}>
-              <Feather
-                name="clock"
-                size={19}
-                color={COLORS.primary}
-              />
+          <View style={styles.balanceCard}>
+            <View style={styles.balanceIcon}>
+              <Feather name="clock" size={19} color={COLORS.primary} />
             </View>
 
             <View style={{ flex: 1 }}>
-              <Text style={styles.freeTitle}>
-                Broadcasting uses minutes
-              </Text>
+              <Text style={styles.balanceLabel}>YOUR AVAILABLE MINUTES</Text>
 
-              <Text style={styles.freeSubtitle}>
-                Your broadcast consumes minutes from your shared
-                EntStream balance, just like watching another live
-                stream. Keep enough minutes available to stay live.
-              </Text>
+              {walletLoading ? (
+                <ActivityIndicator
+                  size="small"
+                  color={COLORS.primary}
+                  style={{
+                    alignSelf: 'flex-start',
+                    marginTop: 6,
+                  }}
+                />
+              ) : wallet ? (
+                <>
+                  <Text style={styles.balanceValue}>
+                    {availableMinutes}
+                    <Text style={styles.balanceUnit}> min</Text>
+                  </Text>
+                  <Text style={styles.balanceDescription}>
+                    Shared balance for watching and broadcasting
+                  </Text>
+                </>
+              ) : (
+                <>
+                  <Text style={styles.balanceUnavailable}>
+                    Balance unavailable
+                  </Text>
+                  <Text style={styles.balanceDescription}>
+                    Your balance will be checked when you start broadcasting.
+                  </Text>
+                </>
+              )}
             </View>
           </View>
 
@@ -887,31 +1158,19 @@ export default function GoLiveScreen() {
           <View style={styles.settingsCard}>
             <View style={styles.toggleRow}>
               <View style={styles.toggleIcon}>
-                <Feather
-                  name="hard-drive"
-                  size={16}
-                  color={COLORS.primary}
-                />
+                <Feather name="hard-drive" size={16} color={COLORS.primary} />
               </View>
-
               <View style={{ flex: 1 }}>
-                <Text style={styles.toggleTitle}>
-                  Allow Recording
-                </Text>
-
+                <Text style={styles.toggleTitle}>Allow Recording</Text>
                 <Text style={styles.toggleSubtitle}>
                   Allow this session to be recorded
                 </Text>
               </View>
-
               <Switch
                 value={allowRecording}
                 onValueChange={setAllowRecording}
-                trackColor={{
-                  false: '#333',
-                  true: COLORS.primary,
-                }}
-                thumbColor="#FFF"
+                trackColor={{ false: COLORS.border, true: COLORS.primary }}
+                thumbColor={COLORS.textPrimary}
               />
             </View>
 
@@ -919,31 +1178,19 @@ export default function GoLiveScreen() {
 
             <View style={styles.toggleRow}>
               <View style={styles.toggleIcon}>
-                <Feather
-                  name="gift"
-                  size={16}
-                  color={COLORS.primary}
-                />
+                <Feather name="gift" size={16} color={COLORS.primary} />
               </View>
-
               <View style={{ flex: 1 }}>
-                <Text style={styles.toggleTitle}>
-                  Allow Gifts & Tips
-                </Text>
-
+                <Text style={styles.toggleTitle}>Allow Gifts & Tips</Text>
                 <Text style={styles.toggleSubtitle}>
                   Let viewers support your session
                 </Text>
               </View>
-
               <Switch
                 value={allowGifts}
                 onValueChange={setAllowGifts}
-                trackColor={{
-                  false: '#333',
-                  true: COLORS.primary,
-                }}
-                thumbColor="#FFF"
+                trackColor={{ false: COLORS.border, true: COLORS.primary }}
+                thumbColor={COLORS.textPrimary}
               />
             </View>
 
@@ -951,31 +1198,19 @@ export default function GoLiveScreen() {
 
             <View style={styles.toggleRow}>
               <View style={styles.toggleIcon}>
-                <Feather
-                  name="message-circle"
-                  size={16}
-                  color={COLORS.primary}
-                />
+                <Feather name="message-circle" size={16} color={COLORS.primary} />
               </View>
-
               <View style={{ flex: 1 }}>
-                <Text style={styles.toggleTitle}>
-                  Allow Chat
-                </Text>
-
+                <Text style={styles.toggleTitle}>Allow Chat</Text>
                 <Text style={styles.toggleSubtitle}>
                   Let viewers participate in chat
                 </Text>
               </View>
-
               <Switch
                 value={allowChat}
                 onValueChange={setAllowChat}
-                trackColor={{
-                  false: '#333',
-                  true: COLORS.primary,
-                }}
-                thumbColor="#FFF"
+                trackColor={{ false: COLORS.border, true: COLORS.primary }}
+                thumbColor={COLORS.textPrimary}
               />
             </View>
           </View>
@@ -985,29 +1220,34 @@ export default function GoLiveScreen() {
               <Feather
                 name={eligible ? 'shield' : 'shield-off'}
                 size={17}
-                color={eligible ? '#39C982' : COLORS.primary}
+                color={eligible ? COLORS.success || '#35C98A' : COLORS.primary}
               />
 
               <Text style={styles.eligibilityTitle}>
-                AGE & BROADCAST ELIGIBILITY
+                BROADCAST ELIGIBILITY
               </Text>
 
               <TouchableOpacity
                 onPress={() => void loadEligibility()}
                 style={styles.refreshButton}
-                accessibilityLabel="Refresh eligibility"
                 disabled={checkingEligibility}
               >
                 <Feather
                   name="refresh-cw"
                   size={15}
-                  color={COLORS.textSecondary}
+                  color={COLORS.textTertiary}
                 />
               </TouchableOpacity>
             </View>
 
             {checkingEligibility ? (
-              <ActivityIndicator color={COLORS.primary} />
+              <ActivityIndicator
+                color={COLORS.primary}
+                style={{
+                  marginTop: 12,
+                  alignSelf: 'flex-start',
+                }}
+              />
             ) : (
               <>
                 <Text style={styles.eligibilityMessage}>
@@ -1015,18 +1255,12 @@ export default function GoLiveScreen() {
                 </Text>
 
                 {eligibilityError ? (
-                  <TouchableOpacity
-                    onPress={() => void loadEligibility()}
-                  >
-                    <Text style={styles.actionLink}>
-                      Try again
-                    </Text>
+                  <TouchableOpacity onPress={() => void loadEligibility()}>
+                    <Text style={styles.actionLink}>Try again</Text>
                   </TouchableOpacity>
-                ) : !ageVerified ? (
+                ) : !ageVerified && !activeSession ? (
                   <TouchableOpacity
-                    onPress={() =>
-                      router.push('/age-verification')
-                    }
+                    onPress={() => router.push('/age-verification')}
                   >
                     <Text style={styles.actionLink}>
                       Complete age confirmation
@@ -1037,208 +1271,457 @@ export default function GoLiveScreen() {
             )}
           </View>
 
-          <View style={{ height: 120 }} />
+          <View style={{ height: 115 }} />
         </ScrollView>
       </KeyboardAvoidingView>
 
-      <View style={styles.footer}>
+      <View
+        style={[
+          styles.footer,
+          { paddingBottom: Math.max(insets.bottom, 18) },
+        ]}
+      >
         <TouchableOpacity
           style={[
             styles.startBtn,
-            ((!activeSession && !eligible) ||
-              checkingEligibility ||
-              actionInProgressRef.current) &&
+            ((!activeSession && !eligible) || checkingEligibility) &&
               styles.disabledButton,
           ]}
-          onPress={
-            activeSession
-              ? handleResumeLive
-              : handleStartLive
-          }
-          disabled={
-            checkingEligibility ||
-            (!activeSession && !eligible)
-          }
+          onPress={activeSession ? handleResumeLive : handleStartLive}
+          disabled={checkingEligibility || (!activeSession && !eligible)}
           activeOpacity={0.85}
         >
           <LinearGradient
-            colors={['#FF9A2E', '#FF7A00']}
+            colors={[COLORS.primary, COLORS.primary]}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 0 }}
             style={styles.startBtnGradient}
           >
-            <Feather
-              name={activeSession ? 'radio' : 'video'}
-              size={16}
-              color="#000"
-              style={{ marginRight: 8 }}
-            />
-
-            <Text style={styles.startBtnText}>
-              {checkingEligibility
-                ? 'PLEASE WAIT...'
-                : activeSession
-                  ? 'RESUME LIVE'
-                  : eligible
-                    ? 'START LIVE'
-                    : 'AGE VERIFICATION REQUIRED'}
-            </Text>
+            {checkingEligibility ? (
+              <ActivityIndicator color={COLORS.textInverse} />
+            ) : (
+              <>
+                <Feather
+                  name={activeSession ? 'radio' : 'video'}
+                  size={17}
+                  color={COLORS.textInverse}
+                />
+                <Text style={styles.startBtnText}>
+                  {activeSession
+                    ? 'RESUME LIVE'
+                    : eligible
+                      ? 'START LIVE'
+                      : 'AGE VERIFICATION REQUIRED'}
+                </Text>
+              </>
+            )}
           </LinearGradient>
         </TouchableOpacity>
+
+        <Text style={styles.footerHint}>
+          {activeSession
+            ? 'Continue your existing broadcast'
+            : 'Your broadcast starts when you connect'}
+        </Text>
       </View>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-  },
+  container: { flex: 1, backgroundColor: COLORS.background },
+
   header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: SCREEN.paddingX,
+    paddingVertical: SPACING.md,
+  },
+  headerTitle: {
+    ...TYPOGRAPHY.h2,
+    fontSize: 22,
+    color: COLORS.textPrimary,
+    letterSpacing: -0.6,
+  },
+  closeBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+
+  scrollContent: {
+    paddingHorizontal: SCREEN.paddingX,
+    paddingTop: SPACING.xs,
+  },
+
+  existingLiveCard: {
+    padding: SPACING.md,
+    marginBottom: SPACING.lg,
+    borderRadius: RADIUS.lg,
+    backgroundColor: `${COLORS.primary}12`,
+    borderWidth: 1,
+    borderColor: `${COLORS.primary}38`,
+  },
+  existingLiveHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: SPACING.sm,
+  },
+  liveIndicator: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: `${COLORS.danger}18`,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 6,
+    borderRadius: 20,
+  },
+  liveDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: COLORS.danger,
+  },
+  liveIndicatorText: {
+    color: COLORS.danger,
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+  },
+  existingLiveTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 15,
+    fontWeight: '900',
+  },
+  existingLiveSubtitle: {
+    color: COLORS.textSecondary,
+    fontSize: 11,
+    lineHeight: 17,
+    marginTop: 7,
+  },
+  existingResumeButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SPACING.xs,
+    backgroundColor: COLORS.primary,
+    borderRadius: RADIUS.md,
+    paddingVertical: SPACING.sm,
+    marginTop: SPACING.md,
+  },
+  existingResumeText: {
+    color: COLORS.textInverse,
+    fontSize: 11,
+    fontWeight: '900',
+    letterSpacing: 0.7,
+  },
+
+  previewHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: SPACING.lg,
-    paddingVertical: SPACING.sm,
+    marginBottom: SPACING.xs,
   },
-  headerTitle: {
-    fontSize: 18,
-    fontWeight: '900',
+  sectionTitle: {
     color: COLORS.textPrimary,
-  },
-  closeBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    backgroundColor: COLORS.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  scrollContent: {
-    paddingHorizontal: SPACING.lg,
-  },
-  thumbnailPreviewImage: {
-    width: '100%',
-    height: 190,
-    position: 'absolute',
-    top: 0,
-    left: 0,
-  },
-  thumbnailPreviewOverlay: {
-    width: '100%',
-    minHeight: 190,
-    justifyContent: 'flex-end',
-    alignItems: 'flex-start',
-    padding: 16,
-    backgroundColor: 'rgba(0,0,0,0.48)',
-  },
-  thumbnailActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginTop: 14,
-  },
-  thumbnailActionButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: COLORS.primary,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10,
-  },
-  thumbnailActionText: {
-    color: '#FFFFFF',
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '900',
+    letterSpacing: 0.8,
   },
-  thumbnailRemoveButton: {
-    width: 38,
-    height: 38,
+  sectionSubtitle: {
+    color: COLORS.textSecondary,
+    fontSize: 10,
+    marginTop: 4,
+  },
+  previewStatus: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    borderRadius: 10,
+    gap: 6,
+    backgroundColor: `${COLORS.success || '#35C98A'}18`,
+    paddingHorizontal: SPACING.xs,
+    paddingVertical: 6,
+    borderRadius: 20,
   },
-  previewBox: {
-    minHeight: 170,
-    borderRadius: 12,
+  previewStatusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 4,
+    backgroundColor: COLORS.success || '#35C98A',
+  },
+  previewStatusDotWaiting: {
+    backgroundColor: COLORS.primary,
+  },
+  previewStatusText: {
+    color: COLORS.success || '#35C98A',
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.6,
+  },
+  previewStatusTextWaiting: {
+    color: COLORS.primary,
+  },
+
+  cameraBox: {
+    width: '100%',
+    aspectRatio: 16 / 10,
+    borderRadius: RADIUS.lg,
+    overflow: 'hidden',
     backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.06)',
+    borderColor: COLORS.border,
+    marginBottom: SPACING.sm,
+    position: 'relative',
+  },
+  cameraPreview: {
+    width: '100%',
+    height: '100%',
+  },
+  cameraLoadingOverlay: {
+    ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 20,
-    marginBottom: SPACING.md,
+    padding: SPACING.lg,
+    backgroundColor: 'rgba(8,9,11,0.88)',
   },
-  previewIcon: {
+  cameraLoadingTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 14,
+    fontWeight: '800',
+    marginTop: SPACING.sm,
+  },
+  cameraLoadingText: {
+    color: COLORS.textSecondary,
+    fontSize: 11,
+    lineHeight: 17,
+    textAlign: 'center',
+    marginTop: 6,
+    maxWidth: 230,
+  },
+  cameraRetryButton: {
+    marginTop: SPACING.sm,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.xs,
+    borderRadius: RADIUS.sm,
+    backgroundColor: `${COLORS.primary}28`,
+  },
+  cameraRetryText: {
+    color: COLORS.primary,
+    fontSize: 10,
+    fontWeight: '900',
+  },
+  cameraPlaceholder: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: SPACING.lg,
+  },
+  cameraPlaceholderIcon: {
     width: 54,
     height: 54,
-    borderRadius: 14,
-    backgroundColor: 'rgba(255,138,32,0.12)',
+    borderRadius: RADIUS.lg,
+    backgroundColor: `${COLORS.primary}22`,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 12,
+    marginBottom: SPACING.sm,
   },
-  previewTitle: {
+  cameraPlaceholderTitle: {
     color: COLORS.textPrimary,
     fontSize: 14,
     fontWeight: '800',
   },
-  previewSubtitle: {
+  cameraPlaceholderText: {
     color: COLORS.textSecondary,
     fontSize: 11,
-    textAlign: 'center',
     lineHeight: 17,
+    textAlign: 'center',
     marginTop: 6,
+    maxWidth: 230,
   },
-  label: {
+  permissionButton: {
+    marginTop: SPACING.md,
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.xs,
+    borderRadius: RADIUS.sm,
+  },
+  permissionButtonText: {
+    color: COLORS.textInverse,
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 0.5,
+  },
+  cameraTopLabel: {
+    position: 'absolute',
+    top: 12,
+    left: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    paddingHorizontal: SPACING.xs,
+    paddingVertical: 7,
+    borderRadius: 20,
+  },
+  cameraLiveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 4,
+    backgroundColor: COLORS.success || '#35C98A',
+  },
+  cameraTopLabelText: {
+    color: COLORS.textPrimary,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.5,
+  },
+  flipButton: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    width: 38,
+    height: 38,
+    borderRadius: 20,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cameraBottom: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: SPACING.md,
+    paddingTop: SPACING.lg,
+    paddingBottom: SPACING.sm,
+    backgroundColor: 'rgba(0,0,0,0.52)',
+  },
+  cameraBottomTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  cameraBottomSubtitle: {
     color: COLORS.textSecondary,
+    fontSize: 10,
+    marginTop: 3,
+  },
+
+  thumbnailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: SPACING.sm,
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginBottom: 5,
+  },
+  thumbnailInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    flex: 1,
+  },
+  thumbnailSmall: {
+    width: 42,
+    height: 42,
+    borderRadius: RADIUS.sm,
+  },
+  thumbnailSmallPlaceholder: {
+    width: 42,
+    height: 42,
+    borderRadius: RADIUS.sm,
+    backgroundColor: `${COLORS.primary}22`,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  thumbnailTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  thumbnailSubtitle: {
+    color: COLORS.textSecondary,
+    fontSize: 9,
+    marginTop: 4,
+  },
+  thumbnailButton: {
+    backgroundColor: `${COLORS.primary}22`,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.xs,
+    borderRadius: RADIUS.sm,
+  },
+  thumbnailButtonText: {
+    color: COLORS.primary,
+    fontSize: 10,
+    fontWeight: '900',
+  },
+  removeThumbnail: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    alignSelf: 'flex-end',
+    paddingVertical: 7,
+    marginBottom: 3,
+  },
+  removeThumbnailText: {
+    color: COLORS.textTertiary,
+    fontSize: 10,
+  },
+
+  label: {
+    color: COLORS.textTertiary,
     fontSize: 10,
     fontWeight: '800',
     letterSpacing: 1,
     marginBottom: 7,
-    marginTop: SPACING.sm,
+    marginTop: SPACING.md,
   },
   input: {
     backgroundColor: COLORS.surface,
-    borderRadius: 10,
+    borderRadius: RADIUS.md,
     paddingHorizontal: SPACING.md,
-    paddingVertical: 13,
+    paddingVertical: SPACING.sm,
     color: COLORS.textPrimary,
     fontSize: 13,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.06)',
+    borderColor: COLORS.border,
   },
   hint: {
-    color: COLORS.textSecondary,
+    color: COLORS.textTertiary,
     fontSize: 10,
     marginTop: 5,
-    marginBottom: 8,
   },
   suggestLabel: {
-    color: COLORS.textSecondary,
+    color: COLORS.textTertiary,
     fontSize: 10,
     fontWeight: '700',
-    marginTop: 12,
-    marginBottom: 7,
+    marginTop: SPACING.sm,
+    marginBottom: SPACING.xs,
     letterSpacing: 0.6,
   },
   chipsRow: {
     gap: 7,
-    paddingBottom: 8,
+    paddingBottom: 5,
   },
   chip: {
-    paddingHorizontal: 13,
-    paddingVertical: 8,
-    borderRadius: 8,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: SPACING.xs,
+    borderRadius: 20,
     backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.06)',
+    borderColor: COLORS.border,
   },
   chipActive: {
-    backgroundColor: 'rgba(255,122,0,0.15)',
+    backgroundColor: `${COLORS.primary}22`,
     borderColor: COLORS.primary,
   },
   chipText: {
@@ -1250,54 +1733,73 @@ const styles = StyleSheet.create({
     color: COLORS.primary,
     fontWeight: '800',
   },
-  freeCard: {
+
+  balanceCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    padding: 14,
-    marginTop: 16,
-    borderRadius: 10,
-    backgroundColor: 'rgba(255,138,32,0.08)',
+    gap: SPACING.sm,
+    padding: SPACING.md,
+    marginTop: SPACING.md,
+    borderRadius: RADIUS.md,
+    backgroundColor: `${COLORS.primary}14`,
     borderWidth: 1,
-    borderColor: 'rgba(255,138,32,0.2)',
+    borderColor: `${COLORS.primary}38`,
   },
-  freeIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 9,
-    backgroundColor: 'rgba(255,138,32,0.12)',
+  balanceIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: RADIUS.md,
+    backgroundColor: `${COLORS.primary}22`,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  freeTitle: {
+  balanceLabel: {
+    color: COLORS.textSecondary,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+  },
+  balanceValue: {
+    color: COLORS.primary,
+    fontSize: 25,
+    fontWeight: '900',
+    marginTop: 2,
+  },
+  balanceUnit: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  balanceDescription: {
+    color: COLORS.textSecondary,
+    fontSize: 10,
+    lineHeight: 15,
+    marginTop: 3,
+  },
+  balanceUnavailable: {
     color: COLORS.textPrimary,
     fontSize: 13,
     fontWeight: '800',
+    marginTop: 6,
   },
-  freeSubtitle: {
-    color: COLORS.textSecondary,
-    fontSize: 11,
-    lineHeight: 16,
-    marginTop: 4,
-  },
+
   settingsCard: {
     backgroundColor: COLORS.surface,
-    borderRadius: 12,
+    borderRadius: RADIUS.md,
     paddingHorizontal: SPACING.md,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.04)',
+    borderColor: COLORS.border,
   },
   toggleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 13,
-    gap: 10,
+    paddingVertical: SPACING.sm,
+    gap: SPACING.xs,
   },
   toggleIcon: {
     width: 34,
     height: 34,
-    borderRadius: 9,
-    backgroundColor: 'rgba(255,122,0,0.12)',
+    borderRadius: RADIUS.sm,
+    backgroundColor: `${COLORS.primary}22`,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1307,79 +1809,84 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   toggleSubtitle: {
-    color: COLORS.textSecondary,
+    color: COLORS.textTertiary,
     fontSize: 10,
     marginTop: 3,
   },
   toggleDivider: {
     height: 1,
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: COLORS.border,
     marginLeft: 44,
   },
+
   eligibilityCard: {
-    marginTop: 18,
-    padding: 14,
-    borderRadius: 10,
+    marginTop: SPACING.lg,
+    padding: SPACING.md,
+    borderRadius: RADIUS.md,
     backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.06)',
+    borderColor: COLORS.border,
   },
   eligibilityHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: SPACING.xs,
   },
   eligibilityTitle: {
     flex: 1,
-    color: COLORS.textSecondary,
+    color: COLORS.textTertiary,
     fontSize: 10,
     fontWeight: '800',
     letterSpacing: 0.8,
   },
   refreshButton: {
-    padding: 4,
+    padding: 5,
   },
   eligibilityMessage: {
     color: COLORS.textPrimary,
     fontSize: 12,
     lineHeight: 18,
-    marginTop: 10,
+    marginTop: SPACING.sm,
   },
   actionLink: {
     color: COLORS.primary,
     fontSize: 12,
     fontWeight: '800',
-    marginTop: 10,
+    marginTop: SPACING.sm,
   },
+
   footer: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    paddingHorizontal: SPACING.lg,
-    paddingVertical: SPACING.md,
-    paddingBottom: SPACING.lg,
+    paddingHorizontal: SCREEN.paddingX,
+    paddingTop: SPACING.sm,
+    paddingBottom: 18,
     backgroundColor: COLORS.background,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.06)',
+    borderTopColor: COLORS.border,
   },
   startBtn: {
-    borderRadius: 10,
+    borderRadius: RADIUS.md,
     overflow: 'hidden',
   },
   disabledButton: {
-    opacity: 0.65,
+    opacity: 0.55,
   },
   startBtnGradient: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 15,
+    gap: SPACING.xs,
+    paddingVertical: SPACING.md,
   },
   startBtnText: {
-    color: '#000',
+    color: COLORS.textInverse,
     fontSize: 12,
     fontWeight: '900',
     letterSpacing: 0.8,
+  },
+  footerHint: {
+    color: COLORS.textTertiary,
+    textAlign: 'center',
+    fontSize: 9,
+    marginTop: SPACING.xs,
   },
 });

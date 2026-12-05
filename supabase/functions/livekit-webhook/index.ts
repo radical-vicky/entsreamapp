@@ -21,8 +21,45 @@ type UsageRecord = {
   id: string;
   user_id: string;
   role: "viewer" | "broadcaster";
-  status?: "pending" | "active" | "ended";
+  status: "pending" | "active" | "ended";
 };
+
+function parseParticipantIdentity(identity: string | undefined) {
+  if (!identity) return null;
+
+  // New format: Supabase user UUID + unique connection UUID.
+  const separator = identity.indexOf(":");
+
+  if (separator > 0) {
+    const userId = identity.slice(0, separator);
+    const connectionId = identity.slice(separator + 1);
+
+    if (
+      uuidPattern.test(userId) &&
+      uuidPattern.test(connectionId)
+    ) {
+      return {
+        userId,
+        connectionId,
+        legacy: false,
+      };
+    }
+
+    return null;
+  }
+
+  // Support participants that connected using the previous
+  // user-UUID-only identity format.
+  if (uuidPattern.test(identity)) {
+    return {
+      userId: identity,
+      connectionId: null,
+      legacy: true,
+    };
+  }
+
+  return null;
+}
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -43,10 +80,6 @@ Deno.serve(async (req) => {
   }
 
   let event;
-
-  // --------------------------------------------------
-  // VERIFY LIVEKIT WEBHOOK SIGNATURE
-  // --------------------------------------------------
 
   try {
     const authorization = req.headers.get("Authorization");
@@ -95,10 +128,6 @@ Deno.serve(async (req) => {
       },
     });
 
-    // --------------------------------------------------
-    // FIND LIVE SESSION
-    // --------------------------------------------------
-
     const { data: session, error: sessionError } = await supabase
       .from("live_sessions")
       .select("id, creator_id, status")
@@ -107,10 +136,7 @@ Deno.serve(async (req) => {
 
     if (sessionError) {
       console.error("Live session lookup failed:", sessionError);
-
-      return json({
-        error: "Could not find live session",
-      }, 500);
+      return json({ error: "Could not find live session" }, 500);
     }
 
     if (!session) {
@@ -121,18 +147,13 @@ Deno.serve(async (req) => {
       });
     }
 
-    // --------------------------------------------------
     // PARTICIPANT JOINED
-    //
-    // Activate the pending usage created by livekit-token.
-    // The billing clock starts here, after LiveKit confirms
-    // the participant has joined the room.
-    // --------------------------------------------------
-
     if (event.event === "participant_joined") {
-      const identity = event.participant?.identity;
+      const parsed = parseParticipantIdentity(
+        event.participant?.identity,
+      );
 
-      if (!identity || !uuidPattern.test(identity)) {
+      if (!parsed) {
         return json({
           received: true,
           ignored: true,
@@ -148,49 +169,138 @@ Deno.serve(async (req) => {
         });
       }
 
-      const role: "viewer" | "broadcaster" =
-        identity === session.creator_id ? "broadcaster" : "viewer";
+      const userId = parsed.userId;
 
-      // Record genuine viewer participation.
+      const role: "viewer" | "broadcaster" =
+        userId === session.creator_id ? "broadcaster" : "viewer";
+
       if (role === "viewer") {
         const { error: viewerError } = await supabase.rpc(
           "record_live_session_viewer",
           {
             target_room_name: roomName,
-            target_user_id: identity,
+            target_user_id: userId,
           },
         );
 
         if (viewerError) {
           console.error("Viewer tracking failed:", viewerError);
-
-          return json({
-            error: "Could not record viewer",
-          }, 500);
+          return json({ error: "Could not record viewer" }, 500);
         }
       }
 
-      // IMPORTANT:
-      // Do not call start_live_minute_usage here.
-      // The token function has already prepared a pending record.
-      // This RPC activates that record without resetting an
-      // existing active usage clock on duplicate webhook delivery.
-      const { data: usageId, error: usageError } = await supabase.rpc(
+      let { data: usageId, error: usageError } = await supabase.rpc(
         "activate_live_minute_usage",
         {
-          target_user_id: identity,
+          target_user_id: userId,
           target_session_id: session.id,
           target_role: role,
         },
       );
 
+      // A reconnect can race with the previous connection's
+      // participant_left event. If that event already ended the
+      // previous usage, prepare a fresh pending record and activate it.
       if (usageError || !usageId) {
-        console.error("Minute usage activation failed:", usageError);
+        const { data: preparedUsage, error: prepareError } =
+          await supabase.rpc("prepare_live_minute_usage", {
+            target_user_id: userId,
+            target_session_id: session.id,
+            target_role: role,
+          });
 
+        if (prepareError || !preparedUsage) {
+          console.error(
+            "Reconnect usage preparation failed:",
+            prepareError,
+          );
+
+          return json({
+            error: "Could not prepare participant minute billing",
+            code: "MINUTE_BILLING_PREPARATION_FAILED",
+          }, 500);
+        }
+
+        const preparedId =
+          typeof preparedUsage === "string"
+            ? preparedUsage
+            : String(
+                (preparedUsage as { id?: unknown })?.id || "",
+              );
+
+        if (!preparedId) {
+          return json({
+            error: "Invalid reconnect billing response",
+          }, 500);
+        }
+
+        const activation = await supabase.rpc(
+          "activate_live_minute_usage",
+          {
+            target_user_id: userId,
+            target_session_id: session.id,
+            target_role: role,
+          },
+        );
+
+        usageId = activation.data;
+        usageError = activation.error;
+
+        if (usageError || !usageId) {
+          console.error(
+            "Reconnect usage activation failed:",
+            usageError,
+          );
+
+          return json({
+            error: "Could not activate reconnect minute billing",
+            code: "MINUTE_BILLING_ACTIVATION_FAILED",
+          }, 500);
+        }
+      }
+
+      const resolvedUsageId =
+        typeof usageId === "string"
+          ? usageId
+          : String((usageId as { id?: unknown })?.id || "");
+
+      if (!resolvedUsageId) {
         return json({
-          error: "Could not activate participant minute billing",
-          code: "MINUTE_BILLING_ACTIVATION_FAILED",
+          error: "Invalid minute usage activation response",
         }, 500);
+      }
+
+      if (!parsed.legacy) {
+        const participantIdentity = event.participant?.identity;
+
+        const { error: connectionError } = await supabase
+          .from("livekit_participant_connections")
+          .upsert(
+            {
+              participant_identity: participantIdentity,
+              session_id: session.id,
+              user_id: userId,
+              usage_id: resolvedUsageId,
+              role,
+              status: "active",
+              joined_at: new Date().toISOString(),
+              left_at: null,
+            },
+            {
+              onConflict: "participant_identity",
+            },
+          );
+
+        if (connectionError) {
+          console.error(
+            "Participant connection tracking failed:",
+            connectionError,
+          );
+
+          return json({
+            error: "Could not record participant connection",
+          }, 500);
+        }
       }
 
       return json({
@@ -198,22 +308,18 @@ Deno.serve(async (req) => {
         event: event.event,
         recorded: role === "viewer",
         billingStarted: true,
-        usageId,
+        usageId: resolvedUsageId,
         role,
       });
     }
 
-    // --------------------------------------------------
     // PARTICIPANT LEFT
-    //
-    // Active usage is settled.
-    // Pending usage is cancelled without charging.
-    // --------------------------------------------------
-
     if (event.event === "participant_left") {
-      const identity = event.participant?.identity;
+      const parsed = parseParticipantIdentity(
+        event.participant?.identity,
+      );
 
-      if (!identity || !uuidPattern.test(identity)) {
+      if (!parsed) {
         return json({
           received: true,
           ignored: true,
@@ -221,29 +327,122 @@ Deno.serve(async (req) => {
         });
       }
 
+      const userId = parsed.userId;
+
       const role: "viewer" | "broadcaster" =
-        identity === session.creator_id ? "broadcaster" : "viewer";
+        userId === session.creator_id ? "broadcaster" : "viewer";
 
-      const { data: usage, error: usageLookupError } = await supabase
-        .from("live_minute_usage")
-        .select("id, user_id, role, status")
-        .eq("session_id", session.id)
-        .eq("user_id", identity)
-        .eq("role", role)
-        .in("status", ["active", "pending"])
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      let usage: UsageRecord | null = null;
 
-      if (usageLookupError) {
-        console.error("Usage lookup failed:", usageLookupError);
+      if (!parsed.legacy) {
+        const participantIdentity = event.participant?.identity;
 
-        return json({
-          error: "Could not find participant billing session",
-        }, 500);
+        const { data: connection, error: connectionError } =
+          await supabase
+            .from("livekit_participant_connections")
+            .update({
+              status: "left",
+              left_at: new Date().toISOString(),
+            })
+            .eq("participant_identity", participantIdentity)
+            .eq("status", "active")
+            .select("usage_id, user_id, role")
+            .maybeSingle();
+
+        if (connectionError) {
+          console.error(
+            "Participant connection update failed:",
+            connectionError,
+          );
+
+          return json({
+            error: "Could not update participant connection",
+          }, 500);
+        }
+
+        if (!connection) {
+          return json({
+            received: true,
+            event: event.event,
+            billingSettled: false,
+            reason: "Connection already processed or not recorded",
+          });
+        }
+
+        // Do not settle this user's shared usage while another
+        // connection for the same user and session remains active.
+        const { count: remainingConnections, error: remainingError } =
+          await supabase
+            .from("livekit_participant_connections")
+            .select("participant_identity", {
+              count: "exact",
+              head: true,
+            })
+            .eq("session_id", session.id)
+            .eq("user_id", userId)
+            .eq("role", role)
+            .eq("status", "active");
+
+        if (remainingError) {
+          console.error(
+            "Remaining connection lookup failed:",
+            remainingError,
+          );
+
+          return json({
+            error: "Could not verify remaining participant connections",
+          }, 500);
+        }
+
+        if ((remainingConnections || 0) > 0) {
+          return json({
+            received: true,
+            event: event.event,
+            billingSettled: false,
+            reason: "Another connection for this user is still active",
+          });
+        }
+
+        const { data: foundUsage, error: usageLookupError } =
+          await supabase
+            .from("live_minute_usage")
+            .select("id, user_id, role, status")
+            .eq("id", connection.usage_id)
+            .eq("user_id", userId)
+            .maybeSingle();
+
+        if (usageLookupError) {
+          console.error("Usage lookup failed:", usageLookupError);
+          return json({ error: "Could not find participant usage" }, 500);
+        }
+
+        usage = foundUsage as UsageRecord | null;
+      } else {
+        // Backward compatibility for participants that joined
+        // before unique connection identities were deployed.
+        const { data: foundUsage, error: usageLookupError } =
+          await supabase
+            .from("live_minute_usage")
+            .select("id, user_id, role, status")
+            .eq("session_id", session.id)
+            .eq("user_id", userId)
+            .eq("role", role)
+            .in("status", ["active", "pending"])
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+        if (usageLookupError) {
+          console.error("Legacy usage lookup failed:", usageLookupError);
+          return json({
+            error: "Could not find participant billing session",
+          }, 500);
+        }
+
+        usage = foundUsage as UsageRecord | null;
       }
 
-      if (!usage) {
+      if (!usage || usage.status === "ended") {
         return json({
           received: true,
           event: event.event,
@@ -252,8 +451,6 @@ Deno.serve(async (req) => {
         });
       }
 
-      // The participant left before billing was activated.
-      // Cancel without consuming any minutes.
       if (usage.status === "pending") {
         const { error: cancelError } = await supabase
           .from("live_minute_usage")
@@ -265,14 +462,8 @@ Deno.serve(async (req) => {
           .eq("status", "pending");
 
         if (cancelError) {
-          console.error(
-            "Pending usage cancellation failed:",
-            cancelError,
-          );
-
-          return json({
-            error: "Could not cancel pending usage",
-          }, 500);
+          console.error("Pending usage cancellation failed:", cancelError);
+          return json({ error: "Could not cancel pending usage" }, 500);
         }
 
         return json({
@@ -283,7 +474,6 @@ Deno.serve(async (req) => {
         });
       }
 
-      // Settle actual elapsed usage using server timestamps.
       const { data: settlement, error: settlementError } =
         await supabase.rpc("settle_live_minute_usage", {
           target_usage_id: usage.id,
@@ -292,7 +482,6 @@ Deno.serve(async (req) => {
 
       if (settlementError) {
         console.error("Participant settlement failed:", settlementError);
-
         return json({
           error: "Could not settle participant minute usage",
         }, 500);
@@ -306,13 +495,7 @@ Deno.serve(async (req) => {
       });
     }
 
-    // --------------------------------------------------
     // ROOM FINISHED
-    //
-    // Settle every active participant and cancel all
-    // pending usage records without charging them.
-    // --------------------------------------------------
-
     if (event.event === "room_finished") {
       const { data: activeUsages, error: usagesError } = await supabase
         .from("live_minute_usage")
@@ -322,7 +505,6 @@ Deno.serve(async (req) => {
 
       if (usagesError) {
         console.error("Room usage lookup failed:", usagesError);
-
         return json({
           error: "Could not load outstanding billing sessions",
         }, 500);
@@ -359,8 +541,6 @@ Deno.serve(async (req) => {
         });
       }
 
-      // Pending records never started billing.
-      // End them without settlement or wallet deductions.
       const { error: pendingError } = await supabase
         .from("live_minute_usage")
         .update({
@@ -372,13 +552,27 @@ Deno.serve(async (req) => {
 
       if (pendingError) {
         console.error("Pending usage cleanup failed:", pendingError);
-
         return json({
           error: "Could not cancel pending billing sessions",
         }, 500);
       }
 
-      // Mark the live session ended.
+      const { error: connectionsError } = await supabase
+        .from("livekit_participant_connections")
+        .update({
+          status: "left",
+          left_at: new Date().toISOString(),
+        })
+        .eq("session_id", session.id)
+        .eq("status", "active");
+
+      if (connectionsError) {
+        console.error("Connection cleanup failed:", connectionsError);
+        return json({
+          error: "Billing settled, but connection cleanup failed",
+        }, 500);
+      }
+
       const { error: endError } = await supabase
         .from("live_sessions")
         .update({
@@ -390,7 +584,6 @@ Deno.serve(async (req) => {
 
       if (endError) {
         console.error("Could not mark room as ended:", endError);
-
         return json({
           error: "Billing settled, but could not update live session",
         }, 500);
@@ -405,10 +598,7 @@ Deno.serve(async (req) => {
       });
     }
 
-    return json({
-      received: true,
-      ignored: true,
-    });
+    return json({ received: true, ignored: true });
   } catch (error) {
     console.error("LiveKit webhook processing failed:", error);
 

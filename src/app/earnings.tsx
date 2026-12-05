@@ -1,4 +1,3 @@
-
 import React, { useCallback, useState } from "react";
 import {
   ActivityIndicator,
@@ -10,24 +9,11 @@ import {
   Text,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
 import { useFocusEffect, useRouter } from "expo-router";
 import { supabase } from "../lib/supabase";
-
-const C = {
-  bg: "#08090B",
-  panel: "#111317",
-  panel2: "#191C21",
-  border: "#292D34",
-  orange: "#FF9626",
-  orangeLight: "#FFB15C",
-  orangeMuted: "#8A572F",
-  white: "#FFFFFF",
-  muted: "#92969F",
-  green: "#70C9A1",
-  danger: "#D98C82",
-};
+import { COLORS, RADIUS, SCREEN, SPACING, TYPOGRAPHY } from "../theme";
 
 type EarningsTransaction = {
   id: string;
@@ -40,6 +26,7 @@ type EarningsTransaction = {
 
 export default function EarningsScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   const [balance, setBalance] = useState(0);
   const [earnings, setEarnings] = useState<EarningsTransaction[]>([]);
@@ -92,9 +79,7 @@ export default function EarningsScreen() {
       if (sessionsResult.error) throw sessionsResult.error;
 
       setBalance(Number(walletResult.data?.balance || 0));
-      setEarnings(
-        (earningsResult.data || []) as EarningsTransaction[]
-      );
+      setEarnings((earningsResult.data || []) as EarningsTransaction[]);
       setEndedSessions(sessionsResult.count || 0);
     } catch (err) {
       setError(
@@ -134,34 +119,17 @@ export default function EarningsScreen() {
       minute: "2-digit",
     });
 
-  const renderEarning = ({
-    item,
-  }: {
-    item: EarningsTransaction;
-  }) => (
+  const renderEarning = ({ item }: { item: EarningsTransaction }) => (
     <View style={styles.transactionRow}>
       <View style={styles.transactionIcon}>
-        <Feather
-          name="trending-up"
-          size={17}
-          color={C.orange}
-        />
+        <Feather name="trending-up" size={17} color={COLORS.primary} />
       </View>
 
       <View style={styles.transactionInfo}>
-        <Text style={styles.transactionTitle}>
-          Viewer earnings
-        </Text>
-
-        <Text style={styles.transactionDate}>
-          {formatDate(item.created_at)}
-        </Text>
-
+        <Text style={styles.transactionTitle}>Viewer earnings</Text>
+        <Text style={styles.transactionDate}>{formatDate(item.created_at)}</Text>
         {item.description ? (
-          <Text
-            style={styles.transactionDescription}
-            numberOfLines={2}
-          >
+          <Text style={styles.transactionDescription} numberOfLines={2}>
             {item.description}
           </Text>
         ) : null}
@@ -177,41 +145,29 @@ export default function EarningsScreen() {
     <SafeAreaView style={styles.container} edges={["top"]}>
       <StatusBar barStyle="light-content" />
 
+      {/* HEADER (matches profile / settings) */}
       <View style={styles.header}>
         <Pressable
-          style={styles.backButton}
+          style={styles.backBtn}
           onPress={() => router.back()}
+          hitSlop={12}
         >
-          <Feather
-            name="arrow-left"
-            size={20}
-            color={C.white}
-          />
+          <Feather name="arrow-left" size={24} color={COLORS.textPrimary} />
         </Pressable>
 
-        <View style={styles.headerText}>
-          <Text style={styles.heading}>
-            Creator earnings
-          </Text>
-          <Text style={styles.subtitle}>
-            Earnings from your live audience
-          </Text>
-        </View>
+        <Text style={styles.headerTitle}>Earnings</Text>
 
-        <View style={styles.headerIcon}>
-          <Feather
-            name="bar-chart-2"
-            size={19}
-            color={C.orange}
-          />
-        </View>
+        <View style={styles.headerSpacer} />
       </View>
 
       <FlatList
         data={earnings}
         keyExtractor={(item) => item.id}
         renderItem={renderEarning}
-        contentContainerStyle={styles.list}
+        contentContainerStyle={[
+          styles.list,
+          { paddingBottom: insets.bottom + 40 },
+        ]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
@@ -220,41 +176,31 @@ export default function EarningsScreen() {
               setRefreshing(true);
               await loadEarnings();
             }}
-            tintColor={C.orange}
-            colors={[C.orange]}
+            tintColor={COLORS.primary}
+            colors={[COLORS.primary]}
           />
         }
         ListHeaderComponent={
           <>
+            {/* HERO CARD */}
             <View style={styles.heroCard}>
               <View style={styles.heroTop}>
                 <View>
-                  <Text style={styles.heroLabel}>
-                    TOTAL CREATOR EARNINGS
-                  </Text>
+                  <Text style={styles.heroLabel}>TOTAL CREATOR EARNINGS</Text>
                   <Text style={styles.heroDescription}>
                     From paid viewer minutes
                   </Text>
                 </View>
 
                 <View style={styles.heroIcon}>
-                  <Feather
-                    name="trending-up"
-                    size={19}
-                    color={C.orangeLight}
-                  />
+                  <Feather name="trending-up" size={19} color={COLORS.primary} />
                 </View>
               </View>
 
               {loading ? (
-                <ActivityIndicator
-                  color={C.orange}
-                  style={styles.loader}
-                />
+                <ActivityIndicator color={COLORS.primary} style={styles.loader} />
               ) : (
-                <Text style={styles.heroAmount}>
-                  {money(totalEarnings)}
-                </Text>
+                <Text style={styles.heroAmount}>{money(totalEarnings)}</Text>
               )}
 
               <View style={styles.heroFooter}>
@@ -265,21 +211,16 @@ export default function EarningsScreen() {
               </View>
             </View>
 
+            {/* STATS ROW */}
             <View style={styles.statsRow}>
               <View style={styles.statCard}>
                 <View style={styles.statIcon}>
-                  <Feather
-                    name="briefcase"
-                    size={14}
-                    color={C.orange}
-                  />
+                  <Feather name="briefcase" size={14} color={COLORS.primary} />
                 </View>
-                <Text style={styles.statLabel}>
-                  WALLET BALANCE
-                </Text>
+                <Text style={styles.statLabel}>WALLET BALANCE</Text>
                 {loading ? (
                   <ActivityIndicator
-                    color={C.orange}
+                    color={COLORS.primary}
                     size="small"
                     style={styles.statLoader}
                   />
@@ -296,15 +237,9 @@ export default function EarningsScreen() {
 
               <View style={styles.statCard}>
                 <View style={styles.statIcon}>
-                  <Feather
-                    name="activity"
-                    size={14}
-                    color={C.orange}
-                  />
+                  <Feather name="activity" size={14} color={COLORS.primary} />
                 </View>
-                <Text style={styles.statLabel}>
-                  TRANSACTIONS
-                </Text>
+                <Text style={styles.statLabel}>TRANSACTIONS</Text>
                 <Text style={styles.statValue}>
                   {loading ? "—" : earnings.length}
                 </Text>
@@ -312,35 +247,23 @@ export default function EarningsScreen() {
 
               <View style={styles.statCard}>
                 <View style={styles.statIcon}>
-                  <Feather
-                    name="video"
-                    size={14}
-                    color={C.orange}
-                  />
+                  <Feather name="video" size={14} color={COLORS.primary} />
                 </View>
-                <Text style={styles.statLabel}>
-                  ENDED LIVES
-                </Text>
+                <Text style={styles.statLabel}>ENDED LIVES</Text>
                 <Text style={styles.statValue}>
                   {loading ? "—" : endedSessions}
                 </Text>
               </View>
             </View>
 
+            {/* SPLIT */}
             <View style={styles.splitCard}>
               <View style={styles.splitHeader}>
                 <View style={styles.splitIcon}>
-                  <Feather
-                    name="pie-chart"
-                    size={18}
-                    color={C.orange}
-                  />
+                  <Feather name="pie-chart" size={18} color={COLORS.primary} />
                 </View>
-
                 <View style={styles.splitHeading}>
-                  <Text style={styles.splitTitle}>
-                    Revenue sharing
-                  </Text>
+                  <Text style={styles.splitTitle}>Revenue sharing</Text>
                   <Text style={styles.splitSubtitle}>
                     How paid viewer minutes generate earnings
                   </Text>
@@ -349,29 +272,17 @@ export default function EarningsScreen() {
 
               <View style={styles.splitAmounts}>
                 <View style={styles.splitAmountItem}>
-                  <Text style={styles.splitPercentage}>
-                    80%
-                  </Text>
-                  <Text style={styles.splitName}>
-                    YOUR SHARE
-                  </Text>
-                  <Text style={styles.splitMoney}>
-                    KSh 0.80
-                  </Text>
+                  <Text style={styles.splitPercentage}>80%</Text>
+                  <Text style={styles.splitName}>YOUR SHARE</Text>
+                  <Text style={styles.splitMoney}>KSh 0.80</Text>
                 </View>
 
                 <View style={styles.splitDivider} />
 
                 <View style={styles.splitAmountItem}>
-                  <Text style={styles.splitPercentageMuted}>
-                    20%
-                  </Text>
-                  <Text style={styles.splitName}>
-                    PLATFORM
-                  </Text>
-                  <Text style={styles.splitMoneyMuted}>
-                    KSh 0.20
-                  </Text>
+                  <Text style={styles.splitPercentageMuted}>20%</Text>
+                  <Text style={styles.splitName}>PLATFORM</Text>
+                  <Text style={styles.splitMoneyMuted}>KSh 0.20</Text>
                 </View>
               </View>
 
@@ -381,41 +292,31 @@ export default function EarningsScreen() {
               </View>
 
               <Text style={styles.splitFootnote}>
-                Every paid viewer-minute generates KSh 1.00
-                in gross revenue. Your share is KSh 0.80.
-                Free viewer minutes do not generate creator
-                earnings.
+                Every paid viewer-minute generates KSh 1.00 in gross revenue.
+                Your share is KSh 0.80. Free viewer minutes do not generate
+                creator earnings.
               </Text>
             </View>
 
+            {/* INFO */}
             <View style={styles.infoCard}>
               <View style={styles.infoIcon}>
-                <Feather
-                  name="shield"
-                  size={18}
-                  color={C.orange}
-                />
+                <Feather name="shield" size={18} color={COLORS.primary} />
               </View>
-
               <View style={styles.infoContent}>
-                <Text style={styles.infoTitle}>
-                  Transparent earnings
-                </Text>
+                <Text style={styles.infoTitle}>Transparent earnings</Text>
                 <Text style={styles.infoText}>
-                  Earnings are calculated from actual paid
-                  viewer time. Your own broadcasting minutes
-                  do not count as viewer earnings. Free
-                  minutes are never included in the revenue
-                  calculation.
+                  Earnings are calculated from actual paid viewer time. Your own
+                  broadcasting minutes do not count as viewer earnings. Free
+                  minutes are never included in the revenue calculation.
                 </Text>
               </View>
             </View>
 
+            {/* HISTORY HEADER */}
             <View style={styles.sectionHeader}>
               <View>
-                <Text style={styles.sectionTitle}>
-                  Earnings history
-                </Text>
+                <Text style={styles.sectionTitle}>Earnings history</Text>
                 <Text style={styles.sectionSubtitle}>
                   Your latest paid viewer-minute credits
                 </Text>
@@ -425,27 +326,15 @@ export default function EarningsScreen() {
                 style={styles.walletButton}
                 onPress={() => router.push("/wallet")}
               >
-                <Text style={styles.walletLink}>
-                  Wallet
-                </Text>
-                <Feather
-                  name="arrow-up-right"
-                  size={13}
-                  color={C.orange}
-                />
+                <Text style={styles.walletLink}>Wallet</Text>
+                <Feather name="arrow-up-right" size={13} color={COLORS.primary} />
               </Pressable>
             </View>
 
             {error ? (
               <View style={styles.errorBox}>
-                <Feather
-                  name="alert-circle"
-                  size={16}
-                  color={C.danger}
-                />
-                <Text style={styles.errorText}>
-                  {error}
-                </Text>
+                <Feather name="alert-circle" size={16} color={COLORS.danger} />
+                <Text style={styles.errorText}>{error}</Text>
               </View>
             ) : null}
           </>
@@ -454,21 +343,12 @@ export default function EarningsScreen() {
           loading ? null : (
             <View style={styles.empty}>
               <View style={styles.emptyIcon}>
-                <Feather
-                  name="trending-up"
-                  size={27}
-                  color={C.orange}
-                />
+                <Feather name="trending-up" size={27} color={COLORS.primary} />
               </View>
-
-              <Text style={styles.emptyTitle}>
-                No earnings yet
-              </Text>
-
+              <Text style={styles.emptyTitle}>No earnings yet</Text>
               <Text style={styles.emptyText}>
-                When viewers watch your live sessions using
-                paid minutes, your 80% share will appear
-                here automatically.
+                When viewers watch your live sessions using paid minutes, your
+                80% share will appear here automatically.
               </Text>
             </View>
           )
@@ -476,8 +356,7 @@ export default function EarningsScreen() {
         ListFooterComponent={
           <View style={styles.footer}>
             <Text style={styles.footerText}>
-              Earnings history displays your latest 100
-              transactions.
+              Earnings history displays your latest 100 transactions.
             </Text>
           </View>
         }
@@ -487,481 +366,391 @@ export default function EarningsScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: C.bg,
-  },
+  container: { flex: 1, backgroundColor: COLORS.background },
 
+  // HEADER
   header: {
-    paddingHorizontal: 17,
-    paddingTop: 12,
-    paddingBottom: 17,
     flexDirection: "row",
     alignItems: "center",
-    gap: 12,
+    justifyContent: "space-between",
+    paddingHorizontal: SCREEN.paddingX,
+    paddingVertical: SPACING.md,
   },
-
-  backButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 13,
-    backgroundColor: C.panel2,
-    borderWidth: 1,
-    borderColor: C.border,
-    alignItems: "center",
-    justifyContent: "center",
+  backBtn: { padding: 4, marginLeft: -4 },
+  headerTitle: {
+    ...TYPOGRAPHY.h2,
+    fontSize: 22,
+    color: COLORS.textPrimary,
+    letterSpacing: -0.6,
   },
-
-  headerText: {
-    flex: 1,
-  },
-
-  heading: {
-    color: C.white,
-    fontSize: 19,
-    fontWeight: "800",
-    letterSpacing: -0.4,
-  },
-
-  subtitle: {
-    color: C.muted,
-    fontSize: 10,
-    marginTop: 4,
-  },
-
-  headerIcon: {
-    width: 41,
-    height: 41,
-    borderRadius: 13,
-    backgroundColor: C.panel2,
-    borderWidth: 1,
-    borderColor: C.border,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  headerSpacer: { width: 30 },
 
   list: {
-    paddingHorizontal: 16,
-    paddingBottom: 20,
+    paddingHorizontal: SCREEN.paddingX,
+    paddingTop: SPACING.sm,
     flexGrow: 1,
   },
 
+  // HERO
   heroCard: {
     minHeight: 165,
-    borderRadius: 18,
-    padding: 19,
-    backgroundColor: "#17120E",
+    borderRadius: RADIUS.lg,
+    padding: SPACING.lg,
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: "#49301E",
+    borderColor: COLORS.border,
     justifyContent: "center",
   },
-
   heroTop: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
   },
-
   heroLabel: {
-    color: C.orangeLight,
+    color: COLORS.primary,
     fontSize: 9,
     fontWeight: "800",
     letterSpacing: 1.2,
   },
-
   heroDescription: {
-    color: C.muted,
+    color: COLORS.textTertiary,
     fontSize: 9,
     marginTop: 5,
   },
-
   heroIcon: {
     width: 37,
     height: 37,
-    borderRadius: 12,
-    backgroundColor: "#302115",
+    borderRadius: RADIUS.md,
+    backgroundColor: `${COLORS.primary}18`,
     borderWidth: 1,
-    borderColor: "#604027",
+    borderColor: `${COLORS.primary}38`,
     alignItems: "center",
     justifyContent: "center",
   },
-
   heroAmount: {
-    color: C.white,
+    color: COLORS.textPrimary,
     fontSize: 32,
     fontWeight: "800",
     letterSpacing: -0.8,
-    marginTop: 17,
+    marginTop: SPACING.md,
   },
-
   loader: {
-    marginVertical: 17,
+    marginVertical: SPACING.md,
     alignSelf: "flex-start",
   },
-
   heroFooter: {
     flexDirection: "row",
     alignItems: "center",
     gap: 7,
-    marginTop: 12,
+    marginTop: SPACING.sm,
   },
-
   statusDot: {
     width: 6,
     height: 6,
     borderRadius: 4,
-    backgroundColor: C.green,
+    backgroundColor: COLORS.success || "#35C98A",
   },
-
   heroCaption: {
-    color: "#C49A73",
+    color: COLORS.textTertiary,
     fontSize: 9,
   },
 
+  // STATS
   statsRow: {
     flexDirection: "row",
-    gap: 8,
-    marginTop: 11,
+    gap: SPACING.xs,
+    marginTop: SPACING.sm,
   },
-
   statCard: {
     flex: 1,
     minWidth: 0,
     minHeight: 105,
-    backgroundColor: C.panel,
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: C.border,
-    borderRadius: 13,
-    padding: 10,
+    borderColor: COLORS.border,
+    borderRadius: RADIUS.md,
+    padding: SPACING.sm,
     justifyContent: "center",
   },
-
   statIcon: {
     width: 27,
     height: 27,
-    borderRadius: 9,
-    backgroundColor: "#302115",
+    borderRadius: RADIUS.sm,
+    backgroundColor: `${COLORS.primary}18`,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 10,
+    marginBottom: SPACING.sm,
   },
-
   statLabel: {
-    color: C.muted,
+    color: COLORS.textTertiary,
     fontSize: 7,
     fontWeight: "800",
     letterSpacing: 0.35,
   },
-
   statValue: {
-    color: C.white,
+    color: COLORS.textPrimary,
     fontSize: 12,
     fontWeight: "800",
     marginTop: 7,
   },
-
   statLoader: {
     alignSelf: "flex-start",
-    marginTop: 8,
+    marginTop: SPACING.xs,
   },
 
+  // SPLIT
   splitCard: {
-    marginTop: 13,
-    padding: 15,
-    borderRadius: 14,
-    backgroundColor: C.panel,
+    marginTop: SPACING.sm,
+    padding: SPACING.md,
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: COLORS.border,
   },
-
   splitHeader: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 11,
+    gap: SPACING.sm,
   },
-
   splitIcon: {
     width: 38,
     height: 38,
-    borderRadius: 12,
-    backgroundColor: "#302115",
+    borderRadius: RADIUS.md,
+    backgroundColor: `${COLORS.primary}18`,
     alignItems: "center",
     justifyContent: "center",
   },
-
-  splitHeading: {
-    flex: 1,
-  },
-
+  splitHeading: { flex: 1 },
   splitTitle: {
-    color: C.white,
+    color: COLORS.textPrimary,
     fontSize: 12,
     fontWeight: "800",
   },
-
   splitSubtitle: {
-    color: C.muted,
+    color: COLORS.textTertiary,
     fontSize: 9,
     marginTop: 4,
   },
-
   splitAmounts: {
     flexDirection: "row",
-    marginTop: 19,
-    marginBottom: 15,
+    marginTop: SPACING.lg,
+    marginBottom: SPACING.md,
   },
-
-  splitAmountItem: {
-    flex: 1,
-  },
-
+  splitAmountItem: { flex: 1 },
   splitPercentage: {
-    color: C.orangeLight,
+    color: COLORS.primary,
     fontSize: 24,
     fontWeight: "800",
   },
-
   splitPercentageMuted: {
-    color: "#A4A09A",
+    color: COLORS.textSecondary,
     fontSize: 24,
     fontWeight: "800",
   },
-
   splitName: {
-    color: C.muted,
+    color: COLORS.textTertiary,
     fontSize: 8,
     fontWeight: "800",
     letterSpacing: 0.7,
     marginTop: 4,
   },
-
   splitMoney: {
-    color: C.orangeLight,
+    color: COLORS.primary,
     fontSize: 11,
     fontWeight: "700",
     marginTop: 5,
   },
-
   splitMoneyMuted: {
-    color: "#B6B1A7",
+    color: COLORS.textSecondary,
     fontSize: 11,
     fontWeight: "700",
     marginTop: 5,
   },
-
   splitDivider: {
     width: 1,
-    backgroundColor: C.border,
-    marginHorizontal: 15,
+    backgroundColor: COLORS.border,
+    marginHorizontal: SPACING.md,
   },
-
   splitBar: {
     height: 6,
     borderRadius: 5,
     overflow: "hidden",
     flexDirection: "row",
-    backgroundColor: C.panel2,
+    backgroundColor: COLORS.background,
   },
-
-  creatorBar: {
-    flex: 4,
-    backgroundColor: C.orange,
-  },
-
-  platformBar: {
-    flex: 1,
-    backgroundColor: "#77736C",
-  },
-
+  creatorBar: { flex: 4, backgroundColor: COLORS.primary },
+  platformBar: { flex: 1, backgroundColor: COLORS.textTertiary },
   splitFootnote: {
-    color: C.muted,
+    color: COLORS.textTertiary,
     fontSize: 9,
     lineHeight: 15,
-    marginTop: 12,
+    marginTop: SPACING.sm,
   },
 
+  // INFO
   infoCard: {
-    marginTop: 11,
-    padding: 13,
-    borderRadius: 13,
-    backgroundColor: C.panel,
+    marginTop: SPACING.sm,
+    padding: SPACING.md,
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: COLORS.border,
     flexDirection: "row",
     alignItems: "flex-start",
-    gap: 11,
+    gap: SPACING.sm,
   },
-
   infoIcon: {
     width: 35,
     height: 35,
-    borderRadius: 11,
-    backgroundColor: "#302115",
+    borderRadius: RADIUS.md,
+    backgroundColor: `${COLORS.primary}18`,
     alignItems: "center",
     justifyContent: "center",
   },
-
-  infoContent: {
-    flex: 1,
-  },
-
+  infoContent: { flex: 1 },
   infoTitle: {
-    color: C.white,
+    color: COLORS.textPrimary,
     fontSize: 11,
     fontWeight: "800",
   },
-
   infoText: {
-    color: C.muted,
+    color: COLORS.textTertiary,
     fontSize: 9,
     lineHeight: 15,
     marginTop: 5,
   },
 
+  // SECTION HEADER
   sectionHeader: {
-    marginTop: 25,
-    marginBottom: 11,
+    marginTop: SPACING.xl,
+    marginBottom: SPACING.sm,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
   },
-
   sectionTitle: {
-    color: C.white,
+    color: COLORS.textPrimary,
     fontSize: 15,
     fontWeight: "800",
   },
-
   sectionSubtitle: {
-    color: C.muted,
+    color: COLORS.textTertiary,
     fontSize: 9,
     marginTop: 4,
   },
-
   walletButton: {
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderRadius: 9,
-    backgroundColor: C.panel2,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: SPACING.xs + 1,
+    borderRadius: RADIUS.sm,
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: COLORS.border,
   },
-
   walletLink: {
-    color: C.orangeLight,
+    color: COLORS.primary,
     fontSize: 10,
     fontWeight: "800",
   },
 
+  // TRANSACTIONS
   transactionRow: {
     minHeight: 76,
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: SPACING.sm,
     borderBottomWidth: 1,
-    borderBottomColor: C.border,
+    borderBottomColor: COLORS.border,
   },
-
   transactionIcon: {
     width: 39,
     height: 39,
-    borderRadius: 12,
-    backgroundColor: "#302115",
+    borderRadius: RADIUS.md,
+    backgroundColor: `${COLORS.primary}18`,
     borderWidth: 1,
-    borderColor: "#49301E",
+    borderColor: `${COLORS.primary}38`,
     alignItems: "center",
     justifyContent: "center",
   },
-
-  transactionInfo: {
-    flex: 1,
-    minWidth: 0,
-  },
-
+  transactionInfo: { flex: 1, minWidth: 0 },
   transactionTitle: {
-    color: C.white,
+    color: COLORS.textPrimary,
     fontSize: 11,
     fontWeight: "800",
   },
-
   transactionDate: {
-    color: C.muted,
+    color: COLORS.textTertiary,
     fontSize: 8,
     marginTop: 5,
   },
-
   transactionDescription: {
-    color: "#777D87",
+    color: COLORS.textTertiary,
     fontSize: 8,
     marginTop: 4,
   },
-
   transactionAmount: {
-    color: C.green,
+    color: COLORS.success || "#35C98A",
     fontSize: 10,
     fontWeight: "800",
   },
 
+  // EMPTY
   empty: {
     alignItems: "center",
-    paddingHorizontal: 27,
-    paddingVertical: 38,
+    paddingHorizontal: SPACING.xl,
+    paddingVertical: SPACING.xxl,
   },
-
   emptyIcon: {
     width: 59,
     height: 59,
-    borderRadius: 19,
-    backgroundColor: C.panel2,
+    borderRadius: RADIUS.lg,
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: COLORS.border,
     alignItems: "center",
     justifyContent: "center",
   },
-
   emptyTitle: {
-    color: C.white,
+    color: COLORS.textPrimary,
     fontSize: 14,
     fontWeight: "800",
-    marginTop: 13,
+    marginTop: SPACING.md,
   },
-
   emptyText: {
-    color: C.muted,
+    color: COLORS.textTertiary,
     fontSize: 10,
     lineHeight: 16,
     textAlign: "center",
     marginTop: 7,
   },
 
+  // ERROR
   errorBox: {
     flexDirection: "row",
-    gap: 8,
-    padding: 11,
-    backgroundColor: "#241B1A",
+    gap: SPACING.xs,
+    padding: SPACING.sm,
+    backgroundColor: "rgba(255,100,100,0.08)",
     borderWidth: 1,
-    borderColor: "#49302C",
-    borderRadius: 10,
-    marginBottom: 10,
+    borderColor: "rgba(255,100,100,0.25)",
+    borderRadius: RADIUS.md,
+    marginBottom: SPACING.sm,
   },
-
   errorText: {
-    color: "#D9A39A",
+    color: COLORS.danger,
     fontSize: 10,
     flex: 1,
   },
 
+  // FOOTER
   footer: {
-    paddingTop: 18,
-    paddingBottom: 12,
+    paddingTop: SPACING.md,
+    paddingBottom: SPACING.sm,
     alignItems: "center",
   },
-
   footerText: {
-    color: "#656A73",
+    color: COLORS.textTertiary,
     fontSize: 8,
   },
 });

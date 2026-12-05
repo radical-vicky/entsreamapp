@@ -1,974 +1,597 @@
-
 import React, {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
-} from "react";
+} from 'react';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
-  Image,
-  Pressable,
+  Keyboard,
   RefreshControl,
-  StatusBar,
   StyleSheet,
   Text,
   TextInput,
+  Pressable,
   View,
-} from "react-native";
-import { useRouter } from "expo-router";
-import { Ionicons } from "@expo/vector-icons";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { supabase } from "@/lib/supabase";
+  Dimensions,
+} from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Feather } from '@expo/vector-icons';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { supabase } from '../../lib/supabase';
+import { COLORS, RADIUS, SCREEN, SPACING, TYPOGRAPHY } from '../../theme';
+import StreamCard from '../../components/StreamCard';
+import ScreenState from '../../components/ui/ScreenState';
 
-type CreatorProfile = {
-  id: string;
-  full_name: string | null;
-  username: string | null;
-  avatar_url: string | null;
-};
+const PAGE_SIZE = 60;
+
+// Match the Home screen 3-column math
+const { width } = Dimensions.get('window');
+const CARD_GAP = SPACING.xs;
+const CARD_WIDTH = (width - SCREEN.paddingX * 2 - CARD_GAP * 2) / 3;
+const CARD_HEIGHT = CARD_WIDTH * 1.4;
 
 type LiveSession = {
   id: string;
-  title: string;
+  title: string | null;
   creator_id: string;
   started_at: string | null;
-  thumbnail_url?: string | null;
-  creator?: CreatorProfile | null;
+  thumbnail_url: string | null;
+  viewer_count: number | null;
+  creator_name: string;
+  creator_avatar: string | null;
+  creator_country: string | null;
 };
 
-const COLORS = {
-  background: "#08090B",
-  surface: "#111317",
-  surfaceLight: "#191C21",
-  border: "#252930",
-  orange: "#FF9626",
-  gold: "#F5B94C",
-  green: "#20D66B",
-  text: "#F7F7F7",
-  muted: "#858B95",
-};
-
-function isNetworkError(error: unknown): boolean {
+function isNetworkError(error: unknown) {
   const message =
-    typeof error === "string"
+    typeof error === 'string'
       ? error
       : error instanceof Error
         ? error.message
-        : String(error ?? "");
+        : String(error ?? '');
 
-  const normalized = message.toLowerCase();
+  const value = message.toLowerCase();
 
   return [
-    "fetch failed",
-    "failed to fetch",
-    "network request failed",
-    "networkerror",
-    "network error",
-    "load failed",
-    "internet disconnected",
-    "err_internet_disconnected",
-    "enotfound",
-    "econnrefused",
-    "econnreset",
-    "authretryablefetcherror",
-    "timeout",
-  ].some(term => normalized.includes(term));
-}
-
-function getFriendlySearchError(error: unknown): string {
-  if (isNetworkError(error)) {
-    return "No internet connection. Check your connection and try again.";
-  }
-
-  const message =
-    typeof error === "string"
-      ? error
-      : error instanceof Error
-        ? error.message
-        : "";
-
-  const normalized = message.toLowerCase();
-
-  if (
-    normalized.includes("permission denied") ||
-    normalized.includes("row-level security")
-  ) {
-    return "We couldn't access live broadcasts. Please try again later.";
-  }
-
-  return "We couldn't load live broadcasts right now. Please try again.";
-}
-
-function getInitials(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean);
-
-  if (words.length === 0) return "E";
-
-  return words
-    .slice(0, 2)
-    .map(word => word.charAt(0).toUpperCase())
-    .join("");
-}
-
-function formatStarted(value: string | null): string {
-  if (!value) return "Start time unavailable";
-
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return "Start time unavailable";
-  }
-
-  return `Started ${date.toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit",
-  })}`;
+    'fetch failed',
+    'failed to fetch',
+    'network request failed',
+    'networkerror',
+    'network error',
+    'load failed',
+    'internet disconnected',
+    'err_internet_disconnected',
+    'enotfound',
+    'econnrefused',
+    'econnreset',
+    'timeout',
+  ].some((term) => value.includes(term));
 }
 
 export default function SearchScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
 
+  const [query, setQuery] = useState('');
   const [streams, setStreams] = useState<LiveSession[]>([]);
-  const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState("");
   const [retrying, setRetrying] = useState(false);
+  const [loadError, setLoadError] = useState('');
 
-  const requestId = useRef(0);
   const mounted = useRef(true);
-
-  const fetchStreamsRef = useRef<
-    (options?: {
-      refresh?: boolean;
-      silent?: boolean;
-    }) => Promise<void>
-  >(async () => {});
+  const requestInProgress = useRef(false);
+  const hasLoadedOnce = useRef(false);
 
   useEffect(() => {
     mounted.current = true;
-
     return () => {
       mounted.current = false;
-      requestId.current += 1;
     };
   }, []);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(search.trim());
-    }, 300);
+  const fetchStreams = useCallback(async (manualRetry = false) => {
+    if (requestInProgress.current) return;
+    requestInProgress.current = true;
 
-    return () => clearTimeout(timer);
-  }, [search]);
+    if (manualRetry && mounted.current) {
+      setRetrying(true);
+    }
 
-  const fetchStreams = useCallback(
-    async (
-      options: {
-        refresh?: boolean;
-        silent?: boolean;
-      } = {}
-    ) => {
-      const { refresh = false, silent = false } = options;
-      const currentRequest = ++requestId.current;
+    try {
+      const { data: sessions, error } = await supabase
+        .from('live_sessions')
+        .select('id, title, creator_id, started_at, thumbnail_url, viewer_count')
+        .eq('status', 'live')
+        .order('started_at', { ascending: false })
+        .limit(PAGE_SIZE);
+
+      if (error) throw error;
+
+      if (!sessions?.length) {
+        if (mounted.current) {
+          setStreams([]);
+          setLoadError('');
+          hasLoadedOnce.current = true;
+        }
+        return;
+      }
+
+      const creatorIds = [
+        ...new Set(
+          sessions
+            .map((session) => session.creator_id)
+            .filter((id): id is string => Boolean(id))
+        ),
+      ];
+
+      let profiles: {
+        id: string;
+        full_name: string | null;
+        avatar_url: string | null;
+        country_code: string | null;
+      }[] = [];
+
+      if (creatorIds.length > 0) {
+        const { data, error: profileError } = await supabase
+          .from('profiles')
+          .select('id, full_name, avatar_url, country_code')
+          .in('id', creatorIds);
+
+        if (profileError) {
+          console.warn('[EntStream Search] Creator profile lookup failed:', profileError);
+        } else {
+          profiles = data || [];
+        }
+      }
+
+      const profileById = new Map(
+        profiles.map((profile) => [profile.id, profile])
+      );
+
+      const merged: LiveSession[] = sessions.map((session) => {
+        const profile = profileById.get(session.creator_id);
+
+        return {
+          id: String(session.id),
+          title: session.title || null,
+          creator_id: String(session.creator_id),
+          started_at: session.started_at || null,
+          thumbnail_url: session.thumbnail_url || null,
+          viewer_count: session.viewer_count ?? 0,
+          creator_name: profile?.full_name?.trim() || 'Creator',
+          creator_avatar: profile?.avatar_url || null,
+          creator_country: profile?.country_code || null,
+        };
+      });
 
       if (mounted.current) {
-        if (refresh) {
-          setRefreshing(true);
-        } else if (!silent) {
-          setLoading(true);
-        }
-
-        setError("");
+        setStreams(merged);
+        setLoadError('');
+        hasLoadedOnce.current = true;
       }
+    } catch (error) {
+      console.warn('[EntStream Search] Failed to load live streams:', error);
 
-      try {
-        let query = supabase
-          .from("live_sessions")
-          .select("id,title,creator_id,started_at,thumbnail_url")
-          .eq("status", "live")
-          .order("started_at", { ascending: false })
-          .limit(60);
-
-        if (debouncedSearch) {
-          const safeTerm = debouncedSearch
-            .replace(/[,%()]/g, " ")
-            .trim();
-
-          if (safeTerm) {
-            query = query.ilike("title", `%${safeTerm}%`);
-          }
-        }
-
-        const { data, error: fetchError } = await query;
-
-        if (fetchError) throw fetchError;
-
-        if (
-          !mounted.current ||
-          currentRequest !== requestId.current
-        ) {
-          return;
-        }
-
-        const liveSessions = (data || []) as LiveSession[];
-
-        // Load creator profiles separately so this does not depend
-        // on a particular Supabase foreign-key relationship name.
-        const creatorIds = [
-          ...new Set(
-            liveSessions
-              .map(stream => stream.creator_id)
-              .filter(Boolean)
-          ),
-        ];
-
-        let profiles: CreatorProfile[] = [];
-
-        if (creatorIds.length > 0) {
-          const {
-            data: profileData,
-            error: profileError,
-          } = await supabase
-            .from("profiles")
-            .select("id,full_name,username,avatar_url")
-            .in("id", creatorIds);
-
-          if (profileError) {
-            console.warn(
-              "[EntStream Search] Could not load creator profiles:",
-              profileError.message
-            );
-          } else {
-            profiles = (profileData || []) as CreatorProfile[];
-          }
-        }
-
-        if (
-          !mounted.current ||
-          currentRequest !== requestId.current
-        ) {
-          return;
-        }
-
-        const profileMap = new Map(
-          profiles.map(profile => [profile.id, profile])
+      if (mounted.current) {
+        setLoadError(
+          isNetworkError(error)
+            ? 'No internet connection. Check your connection and try again.'
+            : 'We could not load live streams right now. Please try again.'
         );
-
-        const streamsWithCreators = liveSessions.map(stream => ({
-          ...stream,
-          creator: profileMap.get(stream.creator_id) || null,
-        }));
-
-        setStreams(streamsWithCreators);
-        setError("");
-      } catch (err) {
-        console.error("[EntStream Search]", err);
-
-        if (
-          !mounted.current ||
-          currentRequest !== requestId.current
-        ) {
-          return;
-        }
-
-        setError(getFriendlySearchError(err));
-      } finally {
-        if (
-          mounted.current &&
-          currentRequest === requestId.current
-        ) {
-          setLoading(false);
-          setRefreshing(false);
-          setRetrying(false);
-        }
       }
-    },
-    [debouncedSearch]
+    } finally {
+      requestInProgress.current = false;
+
+      if (mounted.current) {
+        setLoading(false);
+        setRefreshing(false);
+        setRetrying(false);
+      }
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void fetchStreams();
+      return undefined;
+    }, [fetchStreams])
   );
 
   useEffect(() => {
-    fetchStreamsRef.current = fetchStreams;
-  }, [fetchStreams]);
+    let active = true;
+    const channelName = `search-live-sessions-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-  useEffect(() => {
-    fetchStreams();
-  }, [fetchStreams]);
-
-  useEffect(() => {
     const channel = supabase
-      .channel("entstream-search-live-sessions")
+      .channel(channelName)
       .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "live_sessions",
-        },
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'live_sessions' },
         () => {
-          fetchStreamsRef.current({ silent: true });
+          if (active) void fetchStreams();
         }
       )
-      .subscribe();
+      .subscribe((status, error) => {
+        if (!active) return;
+
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.warn('[EntStream Search] Realtime connection issue:', error || status);
+        }
+      });
 
     return () => {
-      supabase.removeChannel(channel);
+      active = false;
+      void supabase.removeChannel(channel).catch((error) => {
+        console.warn('[EntStream Search] Could not close realtime channel:', error);
+      });
     };
-  }, []);
+  }, [fetchStreams]);
 
-  const openStream = useCallback(
+  const visibleStreams = useMemo(() => {
+    const normalized = query.trim().toLowerCase();
+    if (!normalized) return streams;
+
+    return streams.filter((stream) => {
+      const title = stream.title?.toLowerCase() || '';
+      const creator = stream.creator_name.toLowerCase();
+      const creatorId = stream.creator_id.toLowerCase();
+
+      return (
+        title.includes(normalized) ||
+        creator.includes(normalized) ||
+        creatorId.includes(normalized)
+      );
+    });
+  }, [query, streams]);
+
+  const openLive = useCallback(
     async (stream: LiveSession) => {
+      Keyboard.dismiss();
+
       try {
         const {
           data: { session },
-          error: sessionError,
+          error,
         } = await supabase.auth.getSession();
 
-        if (sessionError) throw sessionError;
+        if (error) throw error;
 
-        const currentUserId = session?.user?.id;
+        if (!session?.user?.id) {
+          Alert.alert('Sign in required', 'Please sign in to open this live stream.', [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Sign in', onPress: () => router.push('/login') },
+          ]);
+          return;
+        }
 
-        if (
-          currentUserId &&
-          currentUserId === stream.creator_id
-        ) {
-          router.push("/broadcast");
+        if (session.user.id === stream.creator_id) {
+          router.push({
+            pathname: '/broadcast',
+            params: { sessionId: stream.id, resume: 'true' },
+          });
           return;
         }
 
         router.push({
-          pathname: "/stream/[id]",
-          params: { id: String(stream.id) },
+          pathname: '/stream/[id]',
+          params: { id: stream.id },
         });
-      } catch (err) {
-        console.warn(
-          "[EntStream Search] Could not check broadcast owner:",
-          err
-        );
+      } catch (error) {
+        console.warn('[EntStream Search] Could not open live:', error);
 
-        router.push({
-          pathname: "/stream/[id]",
-          params: { id: String(stream.id) },
-        });
+        Alert.alert(
+          'Unable to open live',
+          isNetworkError(error)
+            ? 'No internet connection. Check your connection and try again.'
+            : 'We could not open this live right now. Please try again.'
+        );
       }
     },
     [router]
   );
 
-  const handleRefresh = useCallback(() => {
-    fetchStreams({ refresh: true });
+  const openCreatorProfile = useCallback(
+    (creatorId: string) => {
+      if (!creatorId) return;
+      Keyboard.dismiss();
+      router.push({ pathname: '/user/[id]', params: { id: creatorId } });
+    },
+    [router]
+  );
+
+  const onRefresh = useCallback(() => {
+    if (requestInProgress.current) return;
+    setRefreshing(true);
+    void fetchStreams();
   }, [fetchStreams]);
 
-  const handleRetry = useCallback(() => {
-    setRetrying(true);
-    fetchStreams();
+  const onRetry = useCallback(() => {
+    setLoading(true);
+    setLoadError('');
+    void fetchStreams(true);
   }, [fetchStreams]);
 
-  const emptyTitle = search.trim()
-    ? "No matching broadcasts"
-    : "No one is live right now";
-
-  const emptyDescription = search.trim()
-    ? "Try another title or check back later."
-    : "Live broadcasts will appear here when creators go live.";
-
-  const hasSearch = search.trim().length > 0;
-
-  const renderStream = ({
-    item,
-  }: {
-    item: LiveSession;
-  }) => {
-    const creatorName =
-      item.creator?.full_name?.trim() ||
-      item.creator?.username?.trim() ||
-      "EntStream Creator";
-
-    const avatarUrl = item.creator?.avatar_url;
-
-    return (
-      <Pressable
-        style={styles.streamCard}
-        onPress={() => openStream(item)}
-      >
-        <View style={styles.thumbnail}>
-          {item.thumbnail_url ? (
-            <Image
-              source={{ uri: item.thumbnail_url }}
-              style={styles.thumbnailImage}
-              resizeMode="contain"
-            />
-          ) : (
-            <View style={styles.thumbnailFallback}>
-              <Text style={styles.fallbackText}>
-                LIVE BROADCAST
-              </Text>
-            </View>
-          )}
-
-          <View style={styles.liveBadge}>
-            <View style={styles.liveDot} />
-            <Text style={styles.liveBadgeText}>
-              LIVE
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.cardDetails}>
-          <View style={styles.creatorRow}>
-            {avatarUrl ? (
-              <Image
-                source={{ uri: avatarUrl }}
-                style={styles.creatorAvatar}
-              />
-            ) : (
-              <View style={styles.avatarFallback}>
-                <Text style={styles.avatarInitials}>
-                  {getInitials(creatorName)}
-                </Text>
-              </View>
-            )}
-
-            <View style={styles.creatorInfo}>
-              <Text
-                style={styles.streamTitle}
-                numberOfLines={2}
-              >
-                {item.title || "Live broadcast"}
-              </Text>
-
-              <Text
-                style={styles.creatorName}
-                numberOfLines={1}
-              >
-                {creatorName}
-              </Text>
-
-              <Text style={styles.metaText}>
-                {formatStarted(item.started_at)}
-              </Text>
-            </View>
-          </View>
-        </View>
-      </Pressable>
-    );
-  };
+  const renderItem = useCallback(
+    ({ item }: { item: LiveSession }) => (
+      <StreamCard
+        id={item.id}
+        creatorName={item.creator_name}
+        creatorAvatar={item.creator_avatar}
+        creatorCountry={item.creator_country}
+        thumbnailUrl={item.thumbnail_url}
+        viewerCount={item.viewer_count}
+        cardWidth={CARD_WIDTH}
+        cardHeight={CARD_HEIGHT}
+        onPress={() => openLive(item)}
+        onCreatorPress={() => openCreatorProfile(item.creator_id)}
+      />
+    ),
+    [openLive, openCreatorProfile]
+  );
 
   return (
-    <SafeAreaView
-      style={styles.safeArea}
-      edges={["top"]}
-    >
-      <StatusBar
-        barStyle="light-content"
-        backgroundColor={COLORS.background}
-      />
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <View style={styles.header}>
+        <Pressable
+          style={styles.backButton}
+          onPress={() => router.back()}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+        >
+          <Feather name="chevron-left" size={24} color={COLORS.textPrimary} />
+        </Pressable>
 
-      <View style={styles.container}>
-        <View style={styles.header}>
-          <View>
-            <Text style={styles.heading}>
-              Search
-            </Text>
-
-            <Text style={styles.subtitle}>
-              Find live broadcasts worth watching.
-            </Text>
-          </View>
+        <View style={styles.headerCopy}>
+          <Text style={styles.heading}>Search</Text>
         </View>
+      </View>
 
-        <View style={styles.searchBox}>
-          <Ionicons
-            name="search"
-            size={21}
-            color={COLORS.orange}
-          />
+      <View style={styles.searchBox}>
+        <Feather name="search" size={18} color={COLORS.textTertiary} />
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search live titles or creators..."
+          placeholderTextColor={COLORS.textTertiary}
+          style={styles.searchInput}
+          returnKeyType="search"
+          autoCapitalize="none"
+          autoCorrect={false}
+          clearButtonMode="never"
+          accessibilityLabel="Search live streams"
+        />
 
-          <TextInput
-            value={search}
-            onChangeText={setSearch}
-            placeholder="Search live broadcasts..."
-            placeholderTextColor="#777D87"
-            style={styles.searchInput}
-            returnKeyType="search"
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-
-          {search.length > 0 && (
-            <Pressable
-              onPress={() => setSearch("")}
-              hitSlop={12}
-              style={styles.clearButton}
-            >
-              <Ionicons
-                name="close-circle"
-                size={19}
-                color={COLORS.muted}
-              />
-            </Pressable>
-          )}
-        </View>
-
-        <View style={styles.sectionHeader}>
-          <View style={styles.sectionTitleWrap}>
-            <View style={styles.sectionAccent} />
-
-            <Text style={styles.sectionTitle}>
-              {hasSearch
-                ? "SEARCH RESULTS"
-                : "LIVE RIGHT NOW"}
-            </Text>
-          </View>
-
-          <View style={styles.countBadge}>
-            <Text style={styles.countText}>
-              {streams.length}
-            </Text>
-          </View>
-        </View>
-
-        {loading && streams.length === 0 ? (
-          <View style={styles.centerState}>
-            <ActivityIndicator
-              size="large"
-              color={COLORS.orange}
-            />
-
-            <Text style={styles.stateCaption}>
-              Finding live broadcasts...
-            </Text>
-          </View>
-        ) : error && streams.length === 0 ? (
-          <View style={styles.centerState}>
-            <View style={styles.emptyIcon}>
-              <Ionicons
-                name="cloud-offline-outline"
-                size={34}
-                color={COLORS.orange}
-              />
-            </View>
-
-            <Text style={styles.emptyTitle}>
-              Couldn't load broadcasts
-            </Text>
-
-            <Text style={styles.emptyDescription}>
-              {error}
-            </Text>
-
-            <Pressable
-              style={styles.retryButton}
-              onPress={handleRetry}
-              disabled={retrying}
-            >
-              {retrying ? (
-                <ActivityIndicator
-                  size="small"
-                  color="#17110A"
-                />
-              ) : (
-                <Text style={styles.retryText}>
-                  Try again
-                </Text>
-              )}
-            </Pressable>
-          </View>
-        ) : streams.length === 0 ? (
-          <View style={styles.centerState}>
-            <View style={styles.emptyIcon}>
-              <Ionicons
-                name={
-                  hasSearch
-                    ? "search-outline"
-                    : "radio-outline"
-                }
-                size={34}
-                color={COLORS.orange}
-              />
-            </View>
-
-            <Text style={styles.emptyTitle}>
-              {emptyTitle}
-            </Text>
-
-            <Text style={styles.emptyDescription}>
-              {emptyDescription}
-            </Text>
-
-            <Pressable
-              style={styles.retryButton}
-              onPress={handleRefresh}
-            >
-              <Text style={styles.retryText}>
-                Refresh
-              </Text>
-            </Pressable>
-          </View>
-        ) : (
-          <>
-            {error ? (
-              <View style={styles.warningBanner}>
-                <Ionicons
-                  name="cloud-offline-outline"
-                  size={16}
-                  color={COLORS.gold}
-                />
-
-                <Text style={styles.warningText}>
-                  {error}
-                </Text>
-
-                <Pressable
-                  onPress={handleRetry}
-                  hitSlop={8}
-                >
-                  <Text style={styles.warningRetry}>
-                    Retry
-                  </Text>
-                </Pressable>
-              </View>
-            ) : null}
-
-            <FlatList
-              data={streams}
-              keyExtractor={item => String(item.id)}
-              renderItem={renderStream}
-              numColumns={2}
-              columnWrapperStyle={styles.cardRow}
-              contentContainerStyle={styles.listContent}
-              showsVerticalScrollIndicator={false}
-              refreshControl={
-                <RefreshControl
-                  refreshing={refreshing}
-                  onRefresh={handleRefresh}
-                  tintColor={COLORS.orange}
-                  colors={[COLORS.orange]}
-                />
-              }
-            />
-          </>
+        {query.length > 0 && (
+          <Pressable
+            onPress={() => setQuery('')}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Clear search"
+          >
+            <Feather name="x-circle" size={17} color={COLORS.textTertiary} />
+          </Pressable>
         )}
       </View>
+
+      <View style={styles.resultsHeader}>
+        <View>
+          <Text style={styles.sectionTitle}>
+            {query.trim() ? 'Search results' : 'Live now'}
+          </Text>
+          <Text style={styles.resultsSubtitle}>
+            {loading && streams.length === 0
+              ? 'Finding live broadcasts...'
+              : `${visibleStreams.length} ${visibleStreams.length === 1 ? 'broadcast' : 'broadcasts'}`}
+          </Text>
+        </View>
+
+        <Pressable
+          style={styles.refreshIconButton}
+          onPress={onRefresh}
+          disabled={refreshing || loading}
+          accessibilityRole="button"
+          accessibilityLabel="Refresh live streams"
+        >
+          {refreshing ? (
+            <ActivityIndicator size="small" color={COLORS.primary} />
+          ) : (
+            <Feather name="refresh-cw" size={17} color={COLORS.primary} />
+          )}
+        </Pressable>
+      </View>
+
+      {loading && streams.length === 0 ? (
+        <View style={styles.centerState}>
+          <ActivityIndicator size="large" color={COLORS.primary} />
+          <Text style={styles.stateTitle}>Finding live streams</Text>
+          <Text style={styles.stateDescription}>Just a moment while we load broadcasts.</Text>
+        </View>
+      ) : loadError && streams.length === 0 ? (
+        <ScreenState
+          icon="wifi-off"
+          iconColor={COLORS.primary}
+          title="Connection problem"
+          message={loadError}
+          action={{
+            label: 'Try again',
+            onPress: onRetry,
+            loading: retrying,
+            variant: 'primary',
+          }}
+        />
+      ) : visibleStreams.length === 0 ? (
+        <ScreenState
+          icon={query.trim() ? 'search' : 'video'}
+          title={query.trim() ? 'No matching broadcasts' : 'No one is live right now'}
+          message={
+            query.trim()
+              ? 'Try another title or creator name.'
+              : 'When creators start broadcasting, their live streams will appear here.'
+          }
+          action={
+            query.trim()
+              ? { label: 'Clear search', onPress: () => setQuery(''), variant: 'ghost' }
+              : { label: 'Refresh', onPress: onRetry, loading: retrying, variant: 'primary' }
+          }
+        />
+      ) : (
+        <>
+          {loadError ? (
+            <View style={styles.inlineWarning}>
+              <Feather name="alert-circle" size={14} color={COLORS.primary} />
+              <Text style={styles.inlineWarningText}>
+                Showing saved results. Pull down to try again.
+              </Text>
+            </View>
+          ) : null}
+
+          <FlatList
+            data={visibleStreams}
+            keyExtractor={(item) => item.id}
+            renderItem={renderItem}
+            numColumns={3}
+            columnWrapperStyle={styles.gridRow}
+            contentContainerStyle={[
+              styles.listContent,
+              { paddingBottom: insets.bottom + SPACING['2xl'] },
+            ]}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                tintColor={COLORS.primary}
+                colors={[COLORS.primary]}
+              />
+            }
+          />
+        </>
+      )}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
+  container: {
     flex: 1,
     backgroundColor: COLORS.background,
   },
-
-  container: {
-    flex: 1,
-    paddingHorizontal: 17,
-  },
-
   header: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingTop: 13,
-    paddingBottom: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: SCREEN.paddingX,
+    paddingTop: SPACING.sm,
+    paddingBottom: SPACING.md,
   },
-
+  backButton: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: -8,
+    marginRight: 4,
+  },
+  headerCopy: {
+    flex: 1,
+  },
   heading: {
-    color: COLORS.text,
-    fontSize: 31,
-    fontWeight: "900",
-    letterSpacing: -0.9,
+    ...TYPOGRAPHY.h2,
+    color: COLORS.textPrimary,
   },
-
-  subtitle: {
-    color: COLORS.muted,
-    fontSize: 12,
-    marginTop: 5,
-  },
-
   searchBox: {
-    minHeight: 55,
-    borderRadius: 17,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: "#34302A",
-    paddingHorizontal: 15,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 11,
-    marginBottom: 25,
-  },
-
-  searchInput: {
-    flex: 1,
-    color: COLORS.text,
-    fontSize: 14,
-    paddingVertical: 13,
-  },
-
-  clearButton: {
-    padding: 3,
-  },
-
-  sectionHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 15,
-  },
-
-  sectionTitleWrap: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 9,
-  },
-
-  sectionAccent: {
-    width: 3,
-    height: 17,
-    borderRadius: 4,
-    backgroundColor: COLORS.orange,
-  },
-
-  sectionTitle: {
-    color: COLORS.text,
-    fontSize: 12,
-    fontWeight: "900",
-    letterSpacing: 1.1,
-  },
-
-  countBadge: {
-    minWidth: 27,
-    height: 25,
-    paddingHorizontal: 8,
-    borderRadius: 9,
-    backgroundColor: COLORS.surfaceLight,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-
-  countText: {
-    color: COLORS.gold,
-    fontSize: 11,
-    fontWeight: "800",
-  },
-
-  listContent: {
-    paddingBottom: 28,
-  },
-
-  cardRow: {
-    justifyContent: "space-between",
-    marginBottom: 23,
-  },
-
-  // Transparent card: no border, background or rounded corners.
-  streamCard: {
-    width: "48.2%",
-    overflow: "hidden",
-    backgroundColor: "transparent",
-    borderWidth: 0,
-    borderRadius: 0,
-  },
-
-  thumbnail: {
-    width: "100%",
-    aspectRatio: 0.88,
-    backgroundColor: "transparent",
-    overflow: "hidden",
-    position: "relative",
-  },
-
-  thumbnailImage: {
-    width: "100%",
-    height: "100%",
-  },
-
-  thumbnailFallback: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "#17191E",
-  },
-
-  fallbackText: {
-    color: "#8D929B",
-    fontSize: 9,
-    fontWeight: "900",
-    letterSpacing: 1.5,
-  },
-
-  liveBadge: {
-    position: "absolute",
-    top: 9,
-    left: 9,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    backgroundColor: "rgba(8, 9, 11, 0.88)",
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 3,
-  },
-
-  liveDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: COLORS.green,
-  },
-
-  liveBadgeText: {
-    color: "#FFFFFF",
-    fontSize: 9,
-    fontWeight: "900",
-    letterSpacing: 0.7,
-  },
-
-  cardDetails: {
-    paddingTop: 10,
-    paddingHorizontal: 0,
-    paddingBottom: 0,
-    backgroundColor: "transparent",
-  },
-
-  creatorRow: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 9,
-  },
-
-  creatorAvatar: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: COLORS.surfaceLight,
-  },
-
-  avatarFallback: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: "#29231B",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-
-  avatarInitials: {
-    color: COLORS.gold,
-    fontSize: 11,
-    fontWeight: "900",
-  },
-
-  creatorInfo: {
-    flex: 1,
-    minWidth: 0,
-  },
-
-  streamTitle: {
-    color: COLORS.text,
-    fontSize: 12,
-    fontWeight: "800",
-    lineHeight: 17,
-  },
-
-  creatorName: {
-    color: "#B0B4BC",
-    fontSize: 10,
-    fontWeight: "600",
-    marginTop: 4,
-  },
-
-  metaText: {
-    color: COLORS.muted,
-    fontSize: 9,
-    fontWeight: "600",
-    marginTop: 5,
-  },
-
-  centerState: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 30,
-    paddingBottom: 60,
-  },
-
-  stateCaption: {
-    color: COLORS.muted,
-    fontSize: 12,
-    marginTop: 13,
-  },
-
-  emptyIcon: {
-    width: 72,
-    height: 72,
-    borderRadius: 24,
-    backgroundColor: "#21180F",
-    borderWidth: 1,
-    borderColor: "#49301A",
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 18,
-  },
-
-  emptyTitle: {
-    color: COLORS.text,
-    fontSize: 17,
-    fontWeight: "900",
-    textAlign: "center",
-  },
-
-  emptyDescription: {
-    color: COLORS.muted,
-    fontSize: 12,
-    lineHeight: 19,
-    textAlign: "center",
-    marginTop: 9,
-  },
-
-  retryButton: {
-    marginTop: 19,
-    paddingHorizontal: 22,
-    paddingVertical: 11,
-    borderRadius: 12,
-    backgroundColor: COLORS.orange,
-    minWidth: 105,
-    alignItems: "center",
-  },
-
-  retryText: {
-    color: "#17110A",
-    fontSize: 12,
-    fontWeight: "900",
-  },
-
-  warningBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
+    minHeight: 48,
+    marginHorizontal: SCREEN.paddingX,
+    paddingHorizontal: SPACING.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
     backgroundColor: COLORS.surface,
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 10,
-    paddingHorizontal: 11,
-    paddingVertical: 10,
-    marginBottom: 14,
+    borderRadius: RADIUS.md,
   },
-
-  warningText: {
+  searchInput: {
     flex: 1,
-    color: COLORS.muted,
-    fontSize: 11,
-    lineHeight: 16,
+    minWidth: 0,
+    color: COLORS.textPrimary,
+    fontSize: 14,
+    paddingVertical: 10,
   },
-
-  warningRetry: {
-    color: COLORS.gold,
-    fontSize: 11,
-    fontWeight: "800",
+  resultsHeader: {
+    paddingHorizontal: SCREEN.paddingX,
+    paddingTop: SPACING.xl,
+    paddingBottom: SPACING.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  sectionTitle: {
+    ...TYPOGRAPHY.h3,
+    color: COLORS.textPrimary,
+  },
+  resultsSubtitle: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+    marginTop: 3,
+  },
+  refreshIconButton: {
+    width: 36,
+    height: 36,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  listContent: {
+    paddingHorizontal: SCREEN.paddingX,
+    paddingTop: SPACING.xs,
+  },
+  gridRow: {
+    justifyContent: 'flex-start',
+    gap: CARD_GAP,
+    marginBottom: CARD_GAP,
+  },
+  centerState: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.xl,
+    paddingBottom: 50,
+  },
+  stateTitle: {
+    ...TYPOGRAPHY.h3,
+    color: COLORS.textPrimary,
+    textAlign: 'center',
+    marginTop: SPACING.md,
+  },
+  stateDescription: {
+    ...TYPOGRAPHY.bodySm,
+    color: COLORS.textSecondary,
+    lineHeight: 19,
+    textAlign: 'center',
+    marginTop: SPACING.xs,
+    maxWidth: 290,
+  },
+  inlineWarning: {
+    marginHorizontal: SCREEN.paddingX,
+    marginBottom: SPACING.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.xs,
+    backgroundColor: COLORS.primaryMuted,
+    paddingHorizontal: SPACING.sm + 2,
+    paddingVertical: SPACING.sm,
+    borderRadius: RADIUS.sm,
+  },
+  inlineWarningText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.primary,
+    flex: 1,
   },
 });

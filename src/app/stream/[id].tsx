@@ -1,5 +1,4 @@
-﻿
-import React, { useCallback, useEffect, useRef, useState } from "react";
+﻿import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -32,16 +31,19 @@ import {
 } from "@livekit/react-native";
 import { RoomEvent, Track } from "livekit-client";
 import { supabase } from "@/lib/supabase";
+import { COLORS, RADIUS, SPACING, TYPOGRAPHY } from "../../theme";
 
 const { width, height } = Dimensions.get("window");
 
+// Theme aliases — surgical mapping so the rest of the file (which uses C.x)
+// stays byte-identical. Zero risk to LiveKit / billing / chat logic.
 const C = {
-  bg: "#08090B",
-  orange: "#FF861F",
-  gold: "#FFB454",
-  white: "#FFFFFF",
-  muted: "#A6A8AE",
-  green: "#36D399",
+  bg: COLORS.background,
+  orange: COLORS.primary,
+  gold: COLORS.primary,
+  white: COLORS.textPrimary,
+  muted: COLORS.textTertiary,
+  green: COLORS.success || "#36D399",
 };
 
 type ChatMessage = {
@@ -57,18 +59,71 @@ type ViewerCredentials = {
   usageId: string;
 };
 
+/**
+ * Hermes-safe UTF-8 encoder.
+ */
+function encodeUtf8(value: string): Uint8Array {
+  const encoded = encodeURIComponent(value);
+  const bytes: number[] = [];
+
+  for (let index = 0; index < encoded.length; index += 1) {
+    if (encoded[index] === "%") {
+      bytes.push(parseInt(encoded.slice(index + 1, index + 3), 16));
+      index += 2;
+    } else {
+      bytes.push(encoded.charCodeAt(index));
+    }
+  }
+
+  return new Uint8Array(bytes);
+}
+
+/**
+ * Hermes-safe UTF-8 decoder.
+ */
+function decodeUtf8(bytes: Uint8Array): string {
+  let encoded = "";
+
+  for (const byte of bytes) {
+    encoded += `%${byte.toString(16).padStart(2, "0")}`;
+  }
+
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    return "";
+  }
+}
+
+function createMessageId() {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isValidUserId(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    value
+  );
+}
+
 function ViewerRoom({
   title,
   usageId,
   onLeave,
+  connectionError,
 }: {
   title: string;
   usageId: string;
   onLeave: () => void;
+  connectionError?: string;
 }) {
   const room = useRoomContext();
   const participants = useParticipants();
-  const tracks = useTracks([Track.Source.Camera]);
+  const roomRouter = useRouter();
+
+  const tracks = useTracks([Track.Source.Camera], {
+    onlySubscribed: false,
+  });
+
   const insets = useSafeAreaInsets();
   const safeBottom = Math.max(
     insets.bottom,
@@ -84,34 +139,99 @@ function ViewerRoom({
   const [moreOpen, setMoreOpen] = useState(false);
   const [tipOpen, setTipOpen] = useState(false);
   const [tipAmount, setTipAmount] = useState(100);
-  const [liked, setLiked] = useState(false);
+
+  const [likedIdentities, setLikedIdentities] = useState<Set<string>>(
+    () => new Set()
+  );
+
   const [controlsVisible, setControlsVisible] = useState(true);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(
+    null
+  );
+  const [roomConnected, setRoomConnected] = useState(room.state === "connected");
+  const [cameraWaitExpired, setCameraWaitExpired] = useState(false);
 
   const opacity = useRef(new Animated.Value(1)).current;
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const listRef = useRef<FlatList<ChatMessage>>(null);
   const disconnecting = useRef(false);
 
+  const localIdentity = room.localParticipant.identity;
+  const liked = likedIdentities.has(localIdentity);
+  const likeCount = likedIdentities.size;
+
   const creatorTrack = tracks.find(
-    (track) => !track.participant.isLocal && track.publication?.track
+    (track) =>
+      !track.participant.isLocal &&
+      track.source === Track.Source.Camera &&
+      !!track.publication?.track &&
+      !track.publication.track.isMuted
   );
 
   const viewerCount = Math.max(0, participants.length - 1);
   const creator = participants.find((participant) => !participant.isLocal);
   const creatorName = creator?.name || creator?.identity || "Live creator";
 
-  /*
-   * Shared-minute billing.
-   *
-   * The server calculates elapsed time and performs all deductions.
-   * This screen only requests settlement every 15 seconds and displays
-   * the remaining balance returned by the server.
-   *
-   * Billing starts from the connected LiveKit room, not from rendering
-   * this screen or requesting the access token.
-   */
+  useEffect(() => {
+    const subscribeCamera = (participant: any, publication?: any) => {
+      if (participant?.isLocal) return;
+      const publications = publication
+        ? [publication]
+        : Array.from(participant?.trackPublications?.values?.() || []);
+      publications.forEach((item: any) => {
+        if (item?.source === Track.Source.Camera && !item.isSubscribed) {
+          try {
+            item.setSubscribed(true);
+          } catch (error) {
+            console.warn("[EntStream] Camera subscription request failed:", error);
+          }
+        }
+      });
+    };
+    const subscribeExisting = () => {
+      room.remoteParticipants.forEach((participant: any) =>
+        subscribeCamera(participant)
+      );
+    };
+    const handleTrackPublished = (publication: any, participant: any) => {
+      subscribeCamera(participant, publication);
+    };
+    room.on(RoomEvent.TrackPublished, handleTrackPublished);
+    room.on(RoomEvent.ParticipantConnected, subscribeExisting);
+    subscribeExisting();
+    return () => {
+      room.off(RoomEvent.TrackPublished, handleTrackPublished);
+      room.off(RoomEvent.ParticipantConnected, subscribeExisting);
+    };
+  }, [room, participants]);
+
+  useEffect(() => {
+    const connected = () => setRoomConnected(true);
+    const disconnected = () => setRoomConnected(false);
+    const reconnecting = () => setRoomConnected(false);
+    room.on(RoomEvent.Connected, connected);
+    room.on(RoomEvent.Reconnected, connected);
+    room.on(RoomEvent.Disconnected, disconnected);
+    room.on(RoomEvent.Reconnecting, reconnecting);
+    setRoomConnected(room.state === "connected");
+    return () => {
+      room.off(RoomEvent.Connected, connected);
+      room.off(RoomEvent.Reconnected, connected);
+      room.off(RoomEvent.Disconnected, disconnected);
+      room.off(RoomEvent.Reconnecting, reconnecting);
+    };
+  }, [room]);
+
+  useEffect(() => {
+    if (creatorTrack) {
+      setCameraWaitExpired(false);
+      return;
+    }
+    const timer = setTimeout(() => setCameraWaitExpired(true), 9000);
+    return () => clearTimeout(timer);
+  }, [creatorTrack, roomConnected]);
+
   useEffect(() => {
     let mounted = true;
     let connected = false;
@@ -148,8 +268,6 @@ function ViewerRoom({
         );
 
         if (error) {
-          // A temporary network failure should not cause a false disconnect.
-          // The next heartbeat will retry the server request.
           console.warn("Minute heartbeat failed:", error.message);
           return;
         }
@@ -192,8 +310,6 @@ function ViewerRoom({
       if (!mounted || connected || disconnecting.current) return;
 
       connected = true;
-
-      // Settle once immediately after connecting, then every 15 seconds.
       void checkMinutes();
 
       heartbeatTimer = setInterval(() => {
@@ -208,7 +324,6 @@ function ViewerRoom({
     room.on(RoomEvent.Connected, startHeartbeat);
     room.on(RoomEvent.Disconnected, handleDisconnected);
 
-    // Handles the case where the room connected before this effect ran.
     if (room.state === "connected") {
       startHeartbeat();
     }
@@ -278,34 +393,92 @@ function ViewerRoom({
   useEffect(() => {
     const handleData = (payload: Uint8Array, participant?: any) => {
       try {
-        const decoded = new TextDecoder().decode(payload);
-        const data = JSON.parse(decoded);
+        const decoded = decodeUtf8(payload);
+        if (!decoded) return;
 
-        if (data?.type !== "entstream-chat" || typeof data.text !== "string") {
+        const data = JSON.parse(decoded);
+        if (!data || typeof data !== "object") return;
+
+        const senderIdentity =
+          participant?.identity ||
+          data.senderId ||
+          data.senderIdentity ||
+          data.identity ||
+          "";
+
+        if (senderIdentity && senderIdentity === localIdentity) return;
+
+        if (
+          (data.type === "chat" || data.type === "entstream-chat") &&
+          typeof data.text === "string"
+        ) {
+          const cleanText = data.text.trim().slice(0, 1000);
+          if (!cleanText) return;
+
+          const sender =
+            data.senderName ||
+            data.sender ||
+            participant?.name ||
+            participant?.identity ||
+            "Viewer";
+
+          setMessages((current) => [
+            ...current.slice(-79),
+            {
+              id: createMessageId(),
+              user: String(sender).slice(0, 40),
+              text: cleanText,
+            },
+          ]);
+
           return;
         }
 
-        const sender = participant?.name || participant?.identity || "Viewer";
+        if (
+          data.type === "entstream-like" &&
+          typeof data.liked === "boolean" &&
+          senderIdentity
+        ) {
+          setLikedIdentities((current) => {
+            const next = new Set(current);
 
-        setMessages((current) => [
-          ...current.slice(-79),
-          {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            user: sender,
-            text: data.text,
-          },
-        ]);
+            if (data.liked) {
+              next.add(senderIdentity);
+            } else {
+              next.delete(senderIdentity);
+            }
+
+            return next;
+          });
+        }
       } catch {
         // Ignore malformed LiveKit data packets.
       }
     };
 
+    const handleParticipantDisconnected = (participant: any) => {
+      if (!participant?.identity) return;
+
+      setLikedIdentities((current) => {
+        if (!current.has(participant.identity)) return current;
+
+        const next = new Set(current);
+        next.delete(participant.identity);
+        return next;
+      });
+    };
+
     room.on(RoomEvent.DataReceived, handleData);
+    room.on(RoomEvent.ParticipantDisconnected, handleParticipantDisconnected);
 
     return () => {
       room.off(RoomEvent.DataReceived, handleData);
+      room.off(
+        RoomEvent.ParticipantDisconnected,
+        handleParticipantDisconnected
+      );
     };
-  }, [room]);
+  }, [localIdentity, room]);
 
   useEffect(() => {
     if (messages.length) {
@@ -316,25 +489,39 @@ function ViewerRoom({
   }, [messages.length]);
 
   const sendMessage = async () => {
-    const clean = message.trim();
+    const clean = message.trim().slice(0, 1000);
     if (!clean || sending) return;
+
+    if (room.state !== "connected") {
+      Alert.alert(
+        "Not connected",
+        "Your live connection is interrupted. Please wait and try again."
+      );
+      return;
+    }
 
     setSending(true);
 
     try {
-      const payload = new TextEncoder().encode(
+      const payload = encodeUtf8(
         JSON.stringify({
           type: "entstream-chat",
           text: clean,
+          sender: room.localParticipant.name || "Viewer",
+          senderName: room.localParticipant.name || "Viewer",
+          senderId: localIdentity,
+          timestamp: Date.now(),
         })
       );
 
-      await room.localParticipant.publishData(payload, { reliable: true });
+      await room.localParticipant.publishData(payload, {
+        reliable: true,
+      });
 
       setMessages((current) => [
         ...current.slice(-79),
         {
-          id: `${Date.now()}-mine`,
+          id: createMessageId(),
           user: "You",
           text: clean,
           mine: true,
@@ -343,13 +530,71 @@ function ViewerRoom({
 
       setMessage("");
       reveal();
-    } catch {
+    } catch (error: any) {
       Alert.alert(
         "Message not sent",
-        "Please check your connection and try again."
+        error?.message ||
+          "Please check your connection and try sending the message again."
       );
     } finally {
       setSending(false);
+    }
+  };
+
+  const toggleLike = async () => {
+    if (room.state !== "connected") {
+      Alert.alert(
+        "Not connected",
+        "Please wait until you are connected to the live stream."
+      );
+      return;
+    }
+
+    const nextLiked = !liked;
+
+    setLikedIdentities((current) => {
+      const next = new Set(current);
+
+      if (nextLiked) {
+        next.add(localIdentity);
+      } else {
+        next.delete(localIdentity);
+      }
+
+      return next;
+    });
+
+    try {
+      const payload = encodeUtf8(
+        JSON.stringify({
+          type: "entstream-like",
+          liked: nextLiked,
+          senderId: localIdentity,
+          senderIdentity: localIdentity,
+          timestamp: Date.now(),
+        })
+      );
+
+      await room.localParticipant.publishData(payload, {
+        reliable: true,
+      });
+    } catch {
+      setLikedIdentities((current) => {
+        const next = new Set(current);
+
+        if (nextLiked) {
+          next.delete(localIdentity);
+        } else {
+          next.add(localIdentity);
+        }
+
+        return next;
+      });
+
+      Alert.alert(
+        "Like not sent",
+        "Your connection interrupted the like. Please try again."
+      );
     }
   };
 
@@ -377,6 +622,46 @@ function ViewerRoom({
       ? "..."
       : `${Math.ceil(remainingSeconds / 60)} min`;
 
+  const openParticipantProfile = useCallback(
+    (participant: any) => {
+      const userId = String(participant?.identity || "").trim();
+      if (!isValidUserId(userId)) {
+        Alert.alert(
+          "Profile unavailable",
+          "We couldn't open this participant's profile right now."
+        );
+        return;
+      }
+      setViewersOpen(false);
+      roomRouter.push({ pathname: "/user/[id]", params: { id: userId } });
+    },
+    [roomRouter]
+  );
+
+  const messageParticipant = useCallback(
+    (participant: any) => {
+      const userId = String(participant?.identity || "").trim();
+      const participantName = String(participant?.name || "EntStream user");
+      if (!isValidUserId(userId)) {
+        Alert.alert(
+          "Unable to message",
+          "We couldn't identify this participant's account. Please try again later."
+        );
+        return;
+      }
+      setViewersOpen(false);
+      roomRouter.push({
+        pathname: "/(tabs)/messages",
+        params: {
+          recipientId: userId,
+          recipientName: participantName,
+          recipientUsername: "",
+        },
+      });
+    },
+    [roomRouter]
+  );
+
   return (
     <View style={[styles.screen, { width: winW, height: winH }]}>
       <StatusBar
@@ -389,18 +674,60 @@ function ViewerRoom({
       <Pressable style={StyleSheet.absoluteFill} onPress={reveal}>
         {creatorTrack ? (
           <VideoTrack
+            key={creatorTrack.publication.trackSid}
             trackRef={creatorTrack}
             style={StyleSheet.absoluteFillObject}
+            objectFit="cover"
           />
         ) : (
           <View style={styles.waitingVideo}>
             <View style={styles.waitingIcon}>
-              <Feather name="radio" size={30} color={C.orange} />
+              {roomConnected && !cameraWaitExpired ? (
+                <ActivityIndicator color={C.orange} size="large" />
+              ) : (
+                <Feather
+                  name={roomConnected ? "video-off" : "wifi-off"}
+                  size={30}
+                  color={C.orange}
+                />
+              )}
             </View>
-            <Text style={styles.waitingTitle}>Connecting to live video</Text>
-            <Text style={styles.waitingText}>
-              Waiting for the creator's camera...
+            <Text style={styles.waitingTitle}>
+              {!roomConnected
+                ? "Restoring your connection"
+                : cameraWaitExpired
+                  ? "Creator video is not available"
+                  : "Connecting to live video"}
             </Text>
+            <Text style={styles.waitingText}>
+              {!roomConnected
+                ? "Your live session is reconnecting. Please wait."
+                : cameraWaitExpired
+                  ? "The creator is connected, but their camera has not started yet."
+                  : "Joining the creator's camera..."}
+            </Text>
+            {cameraWaitExpired && roomConnected ? (
+              <Pressable
+                style={styles.retryVideoButton}
+                onPress={() => {
+                  participants.forEach((participant: any) =>
+                    participant.trackPublications?.forEach?.(
+                      (publication: any) => {
+                        if (publication.source === Track.Source.Camera) {
+                          try {
+                            publication.setSubscribed(true);
+                          } catch {}
+                        }
+                      }
+                    )
+                  );
+                  setCameraWaitExpired(false);
+                }}
+              >
+                <Feather name="refresh-cw" size={14} color={COLORS.textInverse} />
+                <Text style={styles.retryVideoText}>Retry video</Text>
+              </Pressable>
+            ) : null}
           </View>
         )}
 
@@ -436,7 +763,9 @@ function ViewerRoom({
           <View style={styles.topRight}>
             <View style={styles.liveBadge}>
               <View style={styles.liveDot} />
-              <Text style={styles.liveText}>LIVE</Text>
+              <Text style={styles.liveText}>
+                {!roomConnected ? "RECONNECTING" : "LIVE"}
+              </Text>
             </View>
 
             <Pressable
@@ -465,21 +794,23 @@ function ViewerRoom({
               reveal();
             }}
           >
-            <Feather name="gift" size={25} color="#65D99A" />
+            <Feather
+              name="gift"
+              size={25}
+              color={COLORS.success || "#36D399"}
+            />
             <Text style={styles.tipFloatingLabel}>Tip</Text>
           </Pressable>
 
-          <Pressable
-            style={styles.actionButton}
-            onPress={() => setLiked((value) => !value)}
-          >
+          <Pressable style={styles.actionButton} onPress={toggleLike}>
             <Feather
               name="heart"
               size={22}
               color={liked ? C.orange : C.white}
+              fill={liked ? C.orange : "transparent"}
             />
             <Text style={styles.actionLabel}>
-              {liked ? "Liked" : "Like"}
+              {liked ? "Liked" : "Like"} {likeCount}
             </Text>
           </Pressable>
 
@@ -513,6 +844,14 @@ function ViewerRoom({
 
         <View style={[styles.bottomArea, { bottom: safeBottom + 14 }]}>
           <View style={styles.statusPills}>
+            {connectionError && !roomConnected ? (
+              <View style={styles.connectionNotice}>
+                <Feather name="alert-circle" size={12} color={C.gold} />
+                <Text style={styles.connectionNoticeText} numberOfLines={1}>
+                  Connection is recovering
+                </Text>
+              </View>
+            ) : null}
             <View style={styles.onAirPill}>
               <View style={styles.onAirDot} />
               <Text style={styles.onAirText}>You're watching live</Text>
@@ -565,12 +904,13 @@ function ViewerRoom({
 
             <Pressable
               style={[styles.heartButton, liked && styles.heartButtonActive]}
-              onPress={() => setLiked((value) => !value)}
+              onPress={toggleLike}
             >
               <Feather
                 name="heart"
                 size={20}
                 color={liked ? C.orange : C.white}
+                fill={liked ? C.orange : "transparent"}
               />
             </Pressable>
           </View>
@@ -647,7 +987,7 @@ function ViewerRoom({
                 value={message}
                 onChangeText={setMessage}
                 placeholder="Write a message..."
-                placeholderTextColor="#858890"
+                placeholderTextColor={COLORS.textTertiary}
                 style={styles.sheetInput}
                 maxLength={1000}
                 returnKeyType="send"
@@ -663,9 +1003,9 @@ function ViewerRoom({
                 disabled={!message.trim() || sending}
               >
                 {sending ? (
-                  <ActivityIndicator size="small" color="#15100A" />
+                  <ActivityIndicator size="small" color={COLORS.textInverse} />
                 ) : (
-                  <Feather name="send" size={18} color="#15100A" />
+                  <Feather name="send" size={18} color={COLORS.textInverse} />
                 )}
               </Pressable>
             </View>
@@ -711,20 +1051,31 @@ function ViewerRoom({
 
                 return (
                   <View style={styles.viewerRow}>
-                    <View style={styles.viewerAvatar}>
-                      <Text style={styles.viewerInitial}>
-                        {name.charAt(0).toUpperCase()}
+                    <Pressable
+                      style={styles.viewerProfileButton}
+                      onPress={() => openParticipantProfile(item)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open ${name}'s profile`}
+                    >
+                      <View style={styles.viewerAvatar}>
+                        <Text style={styles.viewerInitial}>
+                          {name.charAt(0).toUpperCase()}
+                        </Text>
+                      </View>
+
+                      <Text style={styles.viewerName} numberOfLines={1}>
+                        {name}
                       </Text>
-                    </View>
+                    </Pressable>
 
-                    <Text style={styles.viewerName} numberOfLines={1}>
-                      {name}
-                    </Text>
-
-                    <View style={styles.watchingTag}>
-                      <View style={styles.watchingDot} />
-                      <Text style={styles.watchingText}>Watching</Text>
-                    </View>
+                    <Pressable
+                      style={styles.viewerMessageButton}
+                      onPress={() => messageParticipant(item)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Message ${name}`}
+                    >
+                      <Text style={styles.viewerMessageText}>Message</Text>
+                    </Pressable>
                   </View>
                 );
               }}
@@ -738,7 +1089,7 @@ function ViewerRoom({
         </Pressable>
       </Modal>
 
-      {/* TIPS - SEPARATE FROM MINUTE BILLING */}
+      {/* TIPS */}
       <Modal
         visible={tipOpen}
         transparent
@@ -775,7 +1126,7 @@ function ViewerRoom({
                 style={styles.tipClose}
                 onPress={() => setTipOpen(false)}
               >
-                <Feather name="x" size={20} color="#FFFFFF" />
+                <Feather name="x" size={20} color={COLORS.textPrimary} />
               </Pressable>
             </View>
 
@@ -807,7 +1158,9 @@ function ViewerRoom({
               })}
             </View>
 
-            <Text style={styles.tipCustomLabel}>OR ENTER YOUR OWN AMOUNT</Text>
+            <Text style={styles.tipCustomLabel}>
+              OR ENTER YOUR OWN AMOUNT
+            </Text>
 
             <View style={styles.tipCustomAmount}>
               <Text style={styles.tipCurrency}>KSh</Text>
@@ -819,10 +1172,10 @@ function ViewerRoom({
                   setTipAmount(digits ? Number(digits) : 0);
                 }}
                 placeholder="Enter amount"
-                placeholderTextColor="#777B84"
+                placeholderTextColor={COLORS.textTertiary}
                 keyboardType="number-pad"
                 maxLength={7}
-                selectionColor="#FF9626"
+                selectionColor={COLORS.primary}
               />
             </View>
 
@@ -856,14 +1209,14 @@ function ViewerRoom({
             </View>
 
             <View style={styles.tipNotice}>
-              <Feather name="info" size={17} color="#FF9626" />
+              <Feather name="info" size={17} color={COLORS.primary} />
               <Text style={styles.tipNoticeText}>
                 Payments are not connected yet. You will not be charged.
               </Text>
             </View>
 
             <Pressable disabled style={styles.tipPaymentDisabled}>
-              <Feather name="lock" size={16} color="#A1A2A8" />
+              <Feather name="lock" size={16} color={COLORS.textTertiary} />
               <Text style={styles.tipPaymentDisabledText}>
                 Payments coming soon
               </Text>
@@ -948,6 +1301,8 @@ export default function StreamScreen() {
   const [loading, setLoading] = useState(true);
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState("");
+  const [connectionError, setConnectionError] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
   const [credentials, setCredentials] = useState<ViewerCredentials | null>(
     null
   );
@@ -964,6 +1319,7 @@ export default function StreamScreen() {
       }
 
       setJoining(true);
+      let redirectingToOwnerStudio = false;
 
       try {
         const { data: liveSession, error: sessionError } = await supabase
@@ -979,6 +1335,22 @@ export default function StreamScreen() {
           throw new Error(
             "This live stream has ended or is no longer available."
           );
+        }
+
+        const { data: authData, error: authError } =
+          await supabase.auth.getSession();
+        if (authError) throw authError;
+
+        const currentUserId = authData.session?.user?.id;
+        if (currentUserId && currentUserId === liveSession.creator_id) {
+          redirectingToOwnerStudio = true;
+          if (active) {
+            router.replace({
+              pathname: "/broadcast",
+              params: { sessionId: liveSession.id, resume: "true" },
+            });
+          }
+          return;
         }
 
         if (active) {
@@ -1018,12 +1390,57 @@ export default function StreamScreen() {
         }
       } catch (err: any) {
         if (active) {
-          setError(
-            err?.message || "Unable to join this live stream. Please try again."
-          );
+          let raw = [err?.message, err?.details, err?.hint, err?.code]
+            .filter(Boolean)
+            .join(" ");
+
+          try {
+            const response = err?.context;
+            if (response && typeof response.clone === "function") {
+              const body = await response.clone().json();
+              raw += ` ${body?.error || ""} ${body?.message || ""} ${body?.code || ""}`;
+            }
+          } catch {
+            // The response body is optional; use the safe fallback below.
+          }
+
+          const normalized = raw.toLowerCase();
+          let friendly =
+            "We couldn't connect to this live stream right now. Please try again.";
+
+          if (
+            /insufficient_minutes|not enough minutes|wallet|balance/i.test(
+              normalized
+            )
+          ) {
+            friendly =
+              "You need available EntStream minutes to watch this live. Add minutes to your balance and try again.";
+          } else if (
+            /ended|no longer available|not found|session is not live/i.test(
+              normalized
+            )
+          ) {
+            friendly =
+              "This live has ended. Refresh your feed to find another live stream.";
+          } else if (
+            /network|fetch failed|failed to fetch|timeout|connection|enotfound|econn/i.test(
+              normalized
+            )
+          ) {
+            friendly =
+              "Your internet connection seems unstable. Check your connection and try again.";
+          } else if (
+            /unauthorized|jwt|token expired|not authenticated/i.test(normalized)
+          ) {
+            friendly =
+              "Your sign-in session has expired. Please sign in again.";
+          }
+
+          console.warn("[EntStream Viewer] Join failed:", raw);
+          setError(friendly);
         }
       } finally {
-        if (active) {
+        if (active && !redirectingToOwnerStudio) {
           setLoading(false);
           setJoining(false);
         }
@@ -1035,7 +1452,7 @@ export default function StreamScreen() {
     return () => {
       active = false;
     };
-  }, [sessionId]);
+  }, [sessionId, retryCount]);
 
   const leaveStream = useCallback(() => {
     router.back();
@@ -1076,6 +1493,18 @@ export default function StreamScreen() {
           {error || "This live stream is unavailable."}
         </Text>
 
+        <Pressable
+          style={styles.retryJoinButton}
+          onPress={() => {
+            setError("");
+            setLoading(true);
+            setJoining(true);
+            setRetryCount((value) => value + 1);
+          }}
+        >
+          <Feather name="refresh-cw" size={16} color={COLORS.textInverse} />
+          <Text style={styles.retryJoinText}>Try again</Text>
+        </Pressable>
         <Pressable style={styles.backButton} onPress={leaveStream}>
           <Text style={styles.backButtonText}>Go back</Text>
         </Pressable>
@@ -1092,13 +1521,18 @@ export default function StreamScreen() {
         audio={false}
         video={false}
         onError={(err) => {
-          setError(err?.message || "The live connection was interrupted.");
+          console.warn(
+            "[EntStream Viewer] LiveKit connection issue:",
+            err?.message || err
+          );
+          setConnectionError("Connection is recovering");
         }}
       >
         <ViewerRoom
           title={streamTitle}
           usageId={credentials.usageId}
           onLeave={leaveStream}
+          connectionError={connectionError}
         />
       </LiveKitRoom>
     </View>
@@ -1131,18 +1565,18 @@ const styles = StyleSheet.create({
   },
   waitingVideo: {
     flex: 1,
-    backgroundColor: "#101216",
+    backgroundColor: COLORS.surface,
     justifyContent: "center",
     alignItems: "center",
   },
   waitingIcon: {
     width: 72,
     height: 72,
-    borderRadius: 23,
-    backgroundColor: "#1B1D22",
+    borderRadius: RADIUS.lg,
+    backgroundColor: COLORS.border,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 17,
+    marginBottom: SPACING.md,
   },
   waitingTitle: {
     color: C.white,
@@ -1152,7 +1586,40 @@ const styles = StyleSheet.create({
   waitingText: {
     color: C.muted,
     fontSize: 12,
-    marginTop: 8,
+    marginTop: SPACING.xs,
+    textAlign: "center",
+    paddingHorizontal: SPACING.xl,
+  },
+  retryVideoButton: {
+    marginTop: SPACING.md,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: SPACING.xs,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
+    borderRadius: 22,
+    backgroundColor: C.orange,
+  },
+  retryVideoText: {
+    color: COLORS.textInverse,
+    fontSize: 12,
+    fontWeight: "900",
+  },
+  connectionNotice: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 18,
+    backgroundColor: `${COLORS.primary}18`,
+    borderWidth: 1,
+    borderColor: `${COLORS.primary}38`,
+  },
+  connectionNoticeText: {
+    color: C.gold,
+    fontSize: 10,
+    fontWeight: "800",
   },
 
   topBar: {
@@ -1202,7 +1669,7 @@ const styles = StyleSheet.create({
     borderColor: "rgba(255,255,255,0.15)",
     paddingHorizontal: 9,
     paddingVertical: 8,
-    borderRadius: 10,
+    borderRadius: RADIUS.sm,
   },
   liveDot: {
     width: 7,
@@ -1225,7 +1692,7 @@ const styles = StyleSheet.create({
     borderColor: "rgba(255,255,255,0.15)",
     paddingHorizontal: 9,
     paddingVertical: 8,
-    borderRadius: 10,
+    borderRadius: RADIUS.sm,
   },
   viewerNumber: {
     color: C.white,
@@ -1314,7 +1781,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     backgroundColor: "rgba(0,0,0,0.66)",
     borderWidth: 1,
-    borderColor: "rgba(255,180,84,0.38)",
+    borderColor: `${COLORS.primary}62`,
   },
   minutePillText: {
     color: C.gold,
@@ -1354,7 +1821,7 @@ const styles = StyleSheet.create({
     borderColor: "rgba(255,255,255,0.08)",
     paddingHorizontal: 10,
     paddingVertical: 7,
-    borderRadius: 12,
+    borderRadius: RADIUS.md,
     marginBottom: 5,
   },
   chatUser: {
@@ -1410,8 +1877,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   heartButtonActive: {
-    borderColor: "rgba(255,134,31,0.65)",
-    backgroundColor: "rgba(255,134,31,0.16)",
+    borderColor: `${COLORS.primary}a6`,
+    backgroundColor: `${COLORS.primary}28`,
   },
 
   modalRoot: {
@@ -1424,26 +1891,26 @@ const styles = StyleSheet.create({
   },
   chatSheet: {
     height: height * 0.68,
-    backgroundColor: "#13151A",
-    borderTopLeftRadius: 25,
-    borderTopRightRadius: 25,
-    paddingTop: 12,
-    paddingHorizontal: 17,
-    paddingBottom: Platform.OS === "ios" ? 25 : 14,
+    backgroundColor: COLORS.surface,
+    borderTopLeftRadius: RADIUS.lg,
+    borderTopRightRadius: RADIUS.lg,
+    paddingTop: SPACING.sm,
+    paddingHorizontal: SPACING.md,
+    paddingBottom: Platform.OS === "ios" ? SPACING.lg : SPACING.sm,
   },
   sheetHandle: {
     width: 39,
     height: 4,
     borderRadius: 3,
-    backgroundColor: "#555961",
+    backgroundColor: COLORS.textTertiary,
     alignSelf: "center",
-    marginBottom: 17,
+    marginBottom: SPACING.md,
   },
   sheetHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 15,
+    marginBottom: SPACING.sm,
   },
   sheetTitle: {
     color: C.white,
@@ -1462,7 +1929,7 @@ const styles = StyleSheet.create({
     color: C.muted,
     textAlign: "center",
     fontSize: 12,
-    paddingVertical: 28,
+    paddingVertical: SPACING.xl,
   },
   sheetComposerRow: {
     flexDirection: "row",
@@ -1476,7 +1943,7 @@ const styles = StyleSheet.create({
     borderRadius: 23,
     paddingHorizontal: 15,
     color: C.white,
-    backgroundColor: "#24272E",
+    backgroundColor: COLORS.border,
     fontSize: 13,
   },
   sheetSendButton: {
@@ -1492,25 +1959,43 @@ const styles = StyleSheet.create({
   },
   viewerSheet: {
     maxHeight: "70%",
-    backgroundColor: "#14161B",
-    borderTopLeftRadius: 25,
-    borderTopRightRadius: 25,
-    paddingTop: 12,
-    paddingHorizontal: 19,
-    paddingBottom: 25,
+    backgroundColor: COLORS.surface,
+    borderTopLeftRadius: RADIUS.lg,
+    borderTopRightRadius: RADIUS.lg,
+    paddingTop: SPACING.sm,
+    paddingHorizontal: SPACING.md,
+    paddingBottom: SPACING.lg,
   },
   viewerRow: {
-    minHeight: 57,
+    minHeight: 62,
     flexDirection: "row",
     alignItems: "center",
     borderBottomWidth: 1,
-    borderBottomColor: "rgba(255,255,255,0.07)",
+    borderBottomColor: COLORS.border,
+    gap: 10,
+  },
+  viewerProfileButton: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  viewerMessageButton: {
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: 18,
+    backgroundColor: C.orange,
+  },
+  viewerMessageText: {
+    color: COLORS.textInverse,
+    fontSize: 11,
+    fontWeight: "900",
   },
   viewerAvatar: {
     width: 37,
     height: 37,
-    borderRadius: 13,
-    backgroundColor: "rgba(255,134,31,0.18)",
+    borderRadius: RADIUS.md,
+    backgroundColor: `${COLORS.primary}28`,
     alignItems: "center",
     justifyContent: "center",
     marginRight: 11,
@@ -1526,26 +2011,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "700",
   },
-  watchingTag: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    borderRadius: 15,
-    backgroundColor: "rgba(54,211,153,0.1)",
-  },
-  watchingDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: C.green,
-  },
-  watchingText: {
-    color: C.green,
-    fontSize: 10,
-    fontWeight: "700",
-  },
 
   tipFloatingButton: {
     width: 54,
@@ -1557,7 +2022,7 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   tipFloatingLabel: {
-    color: "#FFFFFF",
+    color: C.white,
     fontSize: 10,
     fontWeight: "900",
   },
@@ -1567,35 +2032,35 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.68)",
   },
   tipSheet: {
-    backgroundColor: "#14161B",
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
+    backgroundColor: COLORS.surface,
+    borderTopLeftRadius: RADIUS.lg,
+    borderTopRightRadius: RADIUS.lg,
     borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.08)",
-    paddingHorizontal: 20,
-    paddingTop: 12,
+    borderColor: COLORS.border,
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.sm,
   },
   tipHandle: {
     width: 38,
     height: 4,
     borderRadius: 4,
-    backgroundColor: "#555861",
+    backgroundColor: COLORS.textTertiary,
     alignSelf: "center",
-    marginBottom: 19,
+    marginBottom: SPACING.md,
   },
   tipHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 24,
+    marginBottom: SPACING.xl,
   },
   tipTitle: {
-    color: "#FFFFFF",
+    color: C.white,
     fontSize: 20,
     fontWeight: "800",
   },
   tipSubtitle: {
-    color: "#92949B",
+    color: C.muted,
     fontSize: 12,
     marginTop: 5,
   },
@@ -1603,48 +2068,48 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 19,
-    backgroundColor: "#252830",
+    backgroundColor: COLORS.border,
     alignItems: "center",
     justifyContent: "center",
   },
   tipSectionLabel: {
-    color: "#92949B",
+    color: C.muted,
     fontSize: 10,
     fontWeight: "800",
     letterSpacing: 1.3,
-    marginBottom: 12,
+    marginBottom: SPACING.sm,
   },
   tipAmounts: {
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 9,
-    marginBottom: 20,
+    marginBottom: SPACING.lg,
   },
   tipAmount: {
     minWidth: "30%",
     flexGrow: 1,
     paddingVertical: 14,
     paddingHorizontal: 8,
-    borderRadius: 13,
-    backgroundColor: "#20232A",
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.background,
     borderWidth: 1,
-    borderColor: "#30333B",
+    borderColor: COLORS.border,
     alignItems: "center",
   },
   tipAmountActive: {
-    backgroundColor: "rgba(255,134,31,0.13)",
-    borderColor: "#FF861F",
+    backgroundColor: `${COLORS.primary}22`,
+    borderColor: COLORS.primary,
   },
   tipAmountText: {
-    color: "#D5D6DA",
+    color: C.muted,
     fontSize: 12,
     fontWeight: "700",
   },
   tipAmountTextActive: {
-    color: "#FF9626",
+    color: C.orange,
   },
   tipCustomLabel: {
-    color: "#9296A0",
+    color: C.muted,
     fontSize: 10,
     fontWeight: "800",
     letterSpacing: 1.1,
@@ -1654,32 +2119,32 @@ const styles = StyleSheet.create({
     minHeight: 54,
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#20232A",
+    backgroundColor: COLORS.background,
     borderWidth: 1,
-    borderColor: "#FF9626",
-    borderRadius: 13,
-    paddingHorizontal: 16,
-    marginBottom: 18,
+    borderColor: COLORS.primary,
+    borderRadius: RADIUS.md,
+    paddingHorizontal: SPACING.md,
+    marginBottom: SPACING.md,
   },
   tipCurrency: {
-    color: "#FF9626",
+    color: C.orange,
     fontSize: 15,
     fontWeight: "800",
-    marginRight: 12,
+    marginRight: SPACING.sm,
   },
   tipCustomInput: {
     flex: 1,
-    color: "#FFFFFF",
+    color: C.white,
     fontSize: 17,
     fontWeight: "700",
     paddingVertical: 12,
   },
   tipSplit: {
-    backgroundColor: "#1D2027",
-    borderRadius: 15,
-    padding: 15,
-    gap: 12,
-    marginBottom: 15,
+    backgroundColor: COLORS.background,
+    borderRadius: RADIUS.md,
+    padding: SPACING.md,
+    gap: SPACING.sm,
+    marginBottom: SPACING.sm,
   },
   tipSplitRow: {
     flexDirection: "row",
@@ -1689,20 +2154,20 @@ const styles = StyleSheet.create({
   },
   tipSplitDivider: {
     height: 1,
-    backgroundColor: "rgba(255,255,255,0.08)",
+    backgroundColor: COLORS.border,
   },
   tipSplitLabel: {
-    color: "#A6A8AF",
+    color: C.muted,
     fontSize: 12,
     flex: 1,
   },
   tipSplitValue: {
-    color: "#FFFFFF",
+    color: C.white,
     fontSize: 13,
     fontWeight: "700",
   },
   tipCreatorValue: {
-    color: "#65D99A",
+    color: COLORS.success || "#36D399",
     fontSize: 13,
     fontWeight: "800",
   },
@@ -1710,28 +2175,28 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 9,
-    backgroundColor: "rgba(255,150,38,0.08)",
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 14,
+    backgroundColor: `${COLORS.primary}14`,
+    borderRadius: RADIUS.md,
+    padding: SPACING.sm,
+    marginBottom: SPACING.sm,
   },
   tipNoticeText: {
-    color: "#C5C6CA",
+    color: C.muted,
     fontSize: 11,
     lineHeight: 16,
     flex: 1,
   },
   tipPaymentDisabled: {
     minHeight: 50,
-    borderRadius: 14,
-    backgroundColor: "#34363D",
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.border,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 9,
   },
   tipPaymentDisabledText: {
-    color: "#A1A2A8",
+    color: C.muted,
     fontSize: 13,
     fontWeight: "800",
   },
@@ -1741,22 +2206,22 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
     backgroundColor: "rgba(0,0,0,0.62)",
     paddingHorizontal: 12,
-    paddingBottom: 25,
+    paddingBottom: SPACING.lg,
   },
   moreSheet: {
-    backgroundColor: "#17191F",
-    borderRadius: 21,
-    paddingHorizontal: 17,
-    paddingTop: 13,
-    paddingBottom: 9,
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.lg,
+    paddingHorizontal: SPACING.md,
+    paddingTop: SPACING.sm,
+    paddingBottom: SPACING.xs,
   },
   moreRow: {
     minHeight: 57,
     flexDirection: "row",
     alignItems: "center",
-    gap: 13,
+    gap: SPACING.sm,
     borderBottomWidth: 1,
-    borderBottomColor: "rgba(255,255,255,0.07)",
+    borderBottomColor: COLORS.border,
   },
   moreText: {
     flex: 1,
@@ -1775,7 +2240,7 @@ const styles = StyleSheet.create({
     color: C.white,
     fontSize: 17,
     fontWeight: "800",
-    marginTop: 18,
+    marginTop: SPACING.md,
   },
   loadingSubtitle: {
     color: C.muted,
@@ -1787,16 +2252,16 @@ const styles = StyleSheet.create({
     backgroundColor: C.bg,
     alignItems: "center",
     justifyContent: "center",
-    padding: 28,
+    padding: SPACING.xl,
   },
   errorIcon: {
     width: 70,
     height: 70,
-    borderRadius: 23,
-    backgroundColor: "#1A1D22",
+    borderRadius: RADIUS.lg,
+    backgroundColor: COLORS.surface,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 17,
+    marginBottom: SPACING.md,
   },
   errorTitle: {
     color: C.white,
@@ -1810,15 +2275,32 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     marginTop: 9,
   },
+  retryJoinButton: {
+    minWidth: 150,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: C.orange,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    marginTop: SPACING.lg,
+    paddingHorizontal: SPACING.lg,
+  },
+  retryJoinText: {
+    color: COLORS.textInverse,
+    fontSize: 13,
+    fontWeight: "900",
+  },
   backButton: {
-    marginTop: 23,
-    paddingHorizontal: 24,
-    paddingVertical: 13,
+    marginTop: SPACING.lg,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.sm,
     borderRadius: 22,
     backgroundColor: C.orange,
   },
   backButtonText: {
-    color: "#17100A",
+    color: COLORS.textInverse,
     fontSize: 13,
     fontWeight: "900",
   },

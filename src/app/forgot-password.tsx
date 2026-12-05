@@ -1,8 +1,21 @@
-﻿import { useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Image, ScrollView, KeyboardAvoidingView, Platform, ActivityIndicator } from 'react-native';
+﻿import { useRef, useState } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Pressable,
+  Image,
+  ScrollView,
+  KeyboardAvoidingView,
+  Platform,
+  TextInput,
+} from 'react-native';
 import { useRouter } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { COLORS, SPACING } from '../theme';
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
+import { COLORS, RADIUS, SCREEN, SPACING, TYPOGRAPHY } from '../theme';
 import CustomButton from '../components/CustomButton';
 import CustomInput from '../components/CustomInput';
 import { useAlert } from '../lib/alert';
@@ -11,14 +24,24 @@ import { supabase } from '../lib/supabase';
 export default function ForgotPasswordScreen() {
   const router = useRouter();
   const { showAlert } = useAlert();
+  const insets = useSafeAreaInsets();
+
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
+  const passwordRef = useRef<TextInput>(null); // not used yet, placeholder for future "back to login" focus
+
   const handleReset = async () => {
+    if (loading) return;
+
     const newErrors: Record<string, string> = {};
-    if (!email.trim()) newErrors.email = "Email is required";
-    else if (!/\S+@\S+\.\S+/.test(email)) newErrors.email = "Please enter a valid email";
+
+    if (!email.trim()) {
+      newErrors.email = 'Email is required';
+    } else if (!/\S+@\S+\.\S+/.test(email.trim())) {
+      newErrors.email = 'Please enter a valid email';
+    }
 
     if (Object.keys(newErrors).length > 0) {
       setErrors(newErrors);
@@ -28,23 +51,26 @@ export default function ForgotPasswordScreen() {
     setErrors({});
     setLoading(true);
 
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: 'livechat://reset-password', // Deep link back into app (we'll build the reset screen later)
-    });
+    const { error } = await supabase.auth.resetPasswordForEmail(
+      email.trim(),
+      {
+        redirectTo: 'livechat://reset-password',
+      }
+    );
 
     setLoading(false);
 
     if (error) {
       showAlert({
         type: 'error',
-        title: 'Error',
+        title: 'Could not send link',
         message: error.message,
       });
     } else {
       showAlert({
         type: 'success',
         title: 'Check your email',
-        message: `We sent a password reset link to ${email}. Tap the link to reset your password.`,
+        message: `We sent a password reset link to ${email.trim()}. Tap the link to reset your password.`,
         onClose: () => router.back(),
       });
     }
@@ -52,39 +78,69 @@ export default function ForgotPasswordScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-
-
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top : 0}
+      >
+        <ScrollView
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: insets.bottom + SPACING.lg },
+          ]}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+        >
           <View style={styles.header}>
-            <Image source={require('../../assets/images/splash-icon.png')} style={styles.logo} resizeMode="cover" />
-            <Text style={styles.title}>Forgot Password?</Text>
+            <Image
+              source={require('../../assets/images/splash-icon.png')}
+              style={styles.logo}
+              resizeMode="cover"
+            />
+            <Text style={styles.title}>Forgot password?</Text>
             <Text style={styles.subtitle}>
               Enter the email address you signed up with and we'll send you a reset link.
             </Text>
           </View>
 
-          <View style={styles.form}>
-            <CustomInput
-              label="Email address"
-              placeholder="you@example.com"
-              value={email}
-              onChangeText={setEmail}
-              keyboardType="email-address"
-              error={errors.email}
-            />
+          <CustomInput
+            label="Email address"
+            placeholder="you@example.com"
+            value={email}
+            onChangeText={setEmail}
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoComplete="email"
+            textContentType="emailAddress"
+            returnKeyType="send"
+            onSubmitEditing={handleReset}
+            error={errors.email}
+          />
 
-            {loading ? (
-              <ActivityIndicator size="large" color={COLORS.primary} style={{ marginVertical: 16 }} />
-            ) : (
-              <CustomButton title="Send Reset Link" onPress={handleReset} />
-            )}
+          <CustomButton
+            title="Send reset link"
+            onPress={handleReset}
+            variant="primary"
+            size="lg"
+            loading={loading}
+            disabled={loading}
+            style={{ marginTop: SPACING.sm }}
+          />
+
+          <View style={styles.footer}>
+            <Text style={styles.footerText}>
+              Remember your password?{' '}
+            </Text>
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel="Back to login"
+              hitSlop={8}
+              onPress={() => router.back()}
+            >
+              <Text style={styles.footerLink}>Back to login</Text>
+            </Pressable>
           </View>
-
-          <TouchableOpacity style={styles.footer} onPress={() => router.replace('/login')}>
-            <Text style={styles.footerText}>Remember your password? </Text>
-            <Text style={styles.footerLink}>Back to Login</Text>
-          </TouchableOpacity>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -92,16 +148,55 @@ export default function ForgotPasswordScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
-  scrollContent: { flexGrow: 1, padding: SPACING.lg, paddingTop: SPACING.md, width: '100%' },
-  header: { alignItems: 'center', marginBottom: SPACING.xl, marginTop: SPACING.lg },
-  logo: { width: 80, height: 80, borderRadius: 40, marginBottom: SPACING.md, backgroundColor: '#1A1A1A' },
-  title: { fontSize: 26, fontWeight: '800', color: COLORS.textPrimary, marginBottom: SPACING.sm },
-  subtitle: { fontSize: 14, color: COLORS.textSecondary, textAlign: 'center', lineHeight: 20, paddingHorizontal: SPACING.md },
-  form: { width: '100%' },
-  footer: { flexDirection: 'row', justifyContent: 'center', marginTop: 'auto', paddingTop: SPACING.xl },
-  footerText: { color: COLORS.textSecondary },
-  footerLink: { color: COLORS.primary, fontWeight: 'bold' },
+  container: {
+    flex: 1,
+    backgroundColor: COLORS.background,
+  },
+  flex: {
+    flex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
+    paddingHorizontal: SCREEN.paddingX,
+    paddingTop: SPACING.lg,
+  },
+  header: {
+    alignItems: 'center',
+    marginTop: SPACING.lg,
+    marginBottom: SPACING.xl,
+  },
+  logo: {
+    width: 64,
+    height: 64,
+    borderRadius: RADIUS.pill,
+    marginBottom: SPACING.md,
+    backgroundColor: COLORS.surface,
+  },
+  title: {
+    ...TYPOGRAPHY.h1,
+    color: COLORS.textPrimary,
+    marginBottom: SPACING.sm,
+    textAlign: 'center',
+  },
+  subtitle: {
+    ...TYPOGRAPHY.body,
+    color: COLORS.textSecondary,
+    textAlign: 'center',
+  },
+  footer: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    marginTop: 'auto',
+    paddingTop: SPACING.xl,
+  },
+  footerText: {
+    ...TYPOGRAPHY.bodySm,
+    color: COLORS.textSecondary,
+  },
+  footerLink: {
+    ...TYPOGRAPHY.bodySm,
+    color: COLORS.primary,
+    fontWeight: '700',
+  },
 });
-
-
