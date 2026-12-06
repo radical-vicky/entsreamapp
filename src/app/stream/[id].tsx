@@ -5,6 +5,7 @@ import {
   Animated,
   Dimensions,
   FlatList,
+  Image,
   Keyboard,
   KeyboardAvoidingView,
   Modal,
@@ -22,6 +23,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import { Feather } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import * as ImagePicker from "expo-image-picker";
+import * as FileSystem from "expo-file-system/legacy";
+import { VideoView, useVideoPlayer } from "expo-video";
 import {
   LiveKitRoom,
   VideoTrack,
@@ -32,11 +36,10 @@ import {
 import { RoomEvent, Track } from "livekit-client";
 import { supabase } from "@/lib/supabase";
 import { COLORS, RADIUS, SPACING, TYPOGRAPHY } from "../../theme";
+import Avatar from "../../components/ui/Avatar";
 
 const { width, height } = Dimensions.get("window");
 
-// Theme aliases — surgical mapping so the rest of the file (which uses C.x)
-// stays byte-identical. Zero risk to LiveKit / billing / chat logic.
 const C = {
   bg: COLORS.background,
   orange: COLORS.primary,
@@ -49,8 +52,13 @@ const C = {
 type ChatMessage = {
   id: string;
   user: string;
+  senderId: string;
+  senderAvatar?: string | null;
   text: string;
   mine?: boolean;
+  isMedia?: boolean;
+  mediaType?: "image" | "video";
+  mediaUrl?: string;
 };
 
 type ViewerCredentials = {
@@ -59,9 +67,23 @@ type ViewerCredentials = {
   usageId: string;
 };
 
-/**
- * Hermes-safe UTF-8 encoder.
- */
+function ChatVideo({ url }: { url: string }) {
+  const player = useVideoPlayer(url, (instance) => {
+    instance.loop = true;
+    instance.muted = true;
+    instance.play();
+  });
+
+  return (
+    <VideoView
+      player={player}
+      style={styles.chatVideo}
+      contentFit="cover"
+      nativeControls
+    />
+  );
+}
+
 function encodeUtf8(value: string): Uint8Array {
   const encoded = encodeURIComponent(value);
   const bytes: number[] = [];
@@ -78,9 +100,6 @@ function encodeUtf8(value: string): Uint8Array {
   return new Uint8Array(bytes);
 }
 
-/**
- * Hermes-safe UTF-8 decoder.
- */
 function decodeUtf8(bytes: Uint8Array): string {
   let encoded = "";
 
@@ -105,14 +124,33 @@ function isValidUserId(value: string): boolean {
   );
 }
 
+function getExtensionAndType(mimeType?: string | null, uri?: string) {
+  const mime = mimeType?.toLowerCase();
+  if (mime === "image/png") return { ext: "png", type: "image", mime: "image/png" };
+  if (mime === "image/webp") return { ext: "webp", type: "image", mime: "image/webp" };
+  if (mime === "image/heic" || mime === "image/heif") return { ext: "heic", type: "image", mime: "image/heic" };
+  if (mime?.includes("video")) return { ext: "mp4", type: "video", mime: "video/mp4" };
+
+  const name = uri || "";
+  if (name.match(/\.(mp4|mov|webm|mkv)(?:\?|$)/i)) {
+    return { ext: "mp4", type: "video", mime: "video/mp4" };
+  }
+  if (name.match(/\.png(?:\?|$)/i)) return { ext: "png", type: "image", mime: "image/png" };
+  if (name.match(/\.webp(?:\?|$)/i)) return { ext: "webp", type: "image", mime: "image/webp" };
+
+  return { ext: "jpg", type: "image", mime: "image/jpeg" };
+}
+
 function ViewerRoom({
   title,
   usageId,
+  creatorId,
   onLeave,
   connectionError,
 }: {
   title: string;
   usageId: string;
+  creatorId: string;
   onLeave: () => void;
   connectionError?: string;
 }) {
@@ -134,15 +172,26 @@ function ViewerRoom({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [message, setMessage] = useState("");
   const [sending, setSending] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [viewersOpen, setViewersOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [tipOpen, setTipOpen] = useState(false);
   const [tipAmount, setTipAmount] = useState(100);
+  const [sendingTip, setSendingTip] = useState(false);
+
+  // M-Pesa states
+  const [tipPaymentMethod, setTipPaymentMethod] = useState<"wallet" | "mpesa">("wallet");
+  const [phoneNumber, setPhoneNumber] = useState("");
+  const [mpesaBusy, setMpesaBusy] = useState(false);
+  const [mpesaStatus, setMpesaStatus] = useState<"idle" | "pending" | "paid" | "failed">("idle");
+  const [mpesaMessage, setMpesaMessage] = useState("");
 
   const [likedIdentities, setLikedIdentities] = useState<Set<string>>(
     () => new Set()
   );
+
+  const [myAvatar, setMyAvatar] = useState<string | null>(null);
 
   const [controlsVisible, setControlsVisible] = useState(true);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -172,6 +221,22 @@ function ViewerRoom({
   const viewerCount = Math.max(0, participants.length - 1);
   const creator = participants.find((participant) => !participant.isLocal);
   const creatorName = creator?.name || creator?.identity || "Live creator";
+
+  useEffect(() => {
+    const fetchMyProfile = async () => {
+      const { data } = await supabase.auth.getUser();
+      if (!data.user) return;
+      const { data: profile } = await supabase
+        .from("profiles")
+        .select("avatar_url")
+        .eq("id", data.user.id)
+        .maybeSingle();
+      if (profile?.avatar_url) {
+        setMyAvatar(profile.avatar_url);
+      }
+    };
+    void fetchMyProfile();
+  }, []);
 
   useEffect(() => {
     const subscribeCamera = (participant: any, publication?: any) => {
@@ -408,6 +473,13 @@ function ViewerRoom({
 
         if (senderIdentity && senderIdentity === localIdentity) return;
 
+        const senderName =
+          data.senderName ||
+          data.sender ||
+          participant?.name ||
+          participant?.identity ||
+          "Viewer";
+
         if (
           (data.type === "chat" || data.type === "entstream-chat") &&
           typeof data.text === "string"
@@ -415,22 +487,54 @@ function ViewerRoom({
           const cleanText = data.text.trim().slice(0, 1000);
           if (!cleanText) return;
 
-          const sender =
-            data.senderName ||
-            data.sender ||
-            participant?.name ||
-            participant?.identity ||
-            "Viewer";
-
           setMessages((current) => [
             ...current.slice(-79),
             {
               id: createMessageId(),
-              user: String(sender).slice(0, 40),
+              user: String(senderName).slice(0, 40),
+              senderId: senderIdentity,
+              senderAvatar: data.senderAvatar || null,
               text: cleanText,
             },
           ]);
 
+          return;
+        }
+
+        if (
+          data.type === "entstream-media" &&
+          typeof data.mediaUrl === "string"
+        ) {
+          setMessages((current) => [
+            ...current.slice(-79),
+            {
+              id: createMessageId(),
+              user: String(senderName).slice(0, 40),
+              senderId: senderIdentity,
+              senderAvatar: data.senderAvatar || null,
+              text: "",
+              isMedia: true,
+              mediaType: data.mediaType || "image",
+              mediaUrl: data.mediaUrl,
+            },
+          ]);
+
+          return;
+        }
+
+        if (
+          data.type === "entstream-tip" &&
+          typeof data.amount === "number"
+        ) {
+          setMessages((current) => [
+            ...current.slice(-79),
+            {
+              id: createMessageId(),
+              user: "System",
+              senderId: "system",
+              text: `${senderName} tipped KSh ${data.amount.toLocaleString("en-KE")} 🎁`,
+            },
+          ]);
           return;
         }
 
@@ -510,6 +614,7 @@ function ViewerRoom({
           sender: room.localParticipant.name || "Viewer",
           senderName: room.localParticipant.name || "Viewer",
           senderId: localIdentity,
+          senderAvatar: myAvatar,
           timestamp: Date.now(),
         })
       );
@@ -523,6 +628,8 @@ function ViewerRoom({
         {
           id: createMessageId(),
           user: "You",
+          senderId: localIdentity,
+          senderAvatar: myAvatar,
           text: clean,
           mine: true,
         },
@@ -538,6 +645,256 @@ function ViewerRoom({
       );
     } finally {
       setSending(false);
+    }
+  };
+
+  const pickMedia = async () => {
+    if (room.state !== "connected") {
+      Alert.alert(
+        "Not connected",
+        "Please wait until you are connected to the live stream."
+      );
+      return;
+    }
+
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert("Permission required", "Allow EntStream to access your gallery.");
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images", "videos"],
+      allowsEditing: false,
+      quality: 0.8,
+      videoMaxDuration: 60,
+    });
+
+    if (result.canceled || !result.assets?.length) return;
+
+    const asset = result.assets[0];
+    const { ext, type, mime } = getExtensionAndType(asset.mimeType, asset.uri);
+
+    setUploading(true);
+
+    try {
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError || !authData.user) {
+        throw new Error("Please sign in again to send media.");
+      }
+
+      const filePath = `${authData.user.id}/chat-${Date.now()}.${ext}`;
+      const response = await fetch(asset.uri);
+      const arrayBuffer = await response.arrayBuffer();
+      
+      const { error: uploadError } = await supabase.storage
+        .from("profile-media")
+        .upload(filePath, arrayBuffer, {
+          contentType: mime,
+          upsert: false,
+        });
+
+      if (uploadError) throw new Error("Could not upload file.");
+
+      const { data: publicData } = supabase.storage
+        .from("profile-media")
+        .getPublicUrl(filePath);
+
+      const mediaUrl = publicData?.publicUrl;
+      if (!mediaUrl) throw new Error("Could not generate URL.");
+
+      const payload = encodeUtf8(
+        JSON.stringify({
+          type: "entstream-media",
+          mediaType: type,
+          mediaUrl,
+          sender: room.localParticipant.name || "Viewer",
+          senderName: room.localParticipant.name || "Viewer",
+          senderId: localIdentity,
+          senderAvatar: myAvatar,
+          timestamp: Date.now(),
+        })
+      );
+
+      await room.localParticipant.publishData(payload, {
+        reliable: true,
+      });
+
+      setMessages((current) => [
+        ...current.slice(-79),
+        {
+          id: createMessageId(),
+          user: "You",
+          senderId: localIdentity,
+          senderAvatar: myAvatar,
+          text: "",
+          mine: true,
+          isMedia: true,
+          mediaType: type,
+          mediaUrl,
+        },
+      ]);
+
+      reveal();
+    } catch (error: any) {
+      Alert.alert(
+        "Media not sent",
+        error?.message || "Could not send the media file."
+      );
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleSendTip = async () => {
+    if (tipAmount <= 0) {
+      Alert.alert("Invalid amount", "Please enter a valid tip amount.");
+      return;
+    }
+    
+    if (room.state !== "connected") {
+      Alert.alert("Not connected", "Wait for the connection to stabilize.");
+      return;
+    }
+
+    setSendingTip(true);
+
+    try {
+      const { error } = await supabase.rpc("send_live_tip", {
+        p_creator_id: creatorId,
+        p_session_id: usageId,
+        p_amount_minutes: tipAmount,
+      });
+
+      if (error) throw error;
+
+      const payload = encodeUtf8(
+        JSON.stringify({
+          type: "entstream-tip",
+          amount: tipAmount,
+          sender: room.localParticipant.name || "Viewer",
+          senderName: room.localParticipant.name || "Viewer",
+          senderId: localIdentity,
+          timestamp: Date.now(),
+        })
+      );
+
+      await room.localParticipant.publishData(payload, { reliable: true });
+
+      setMessages((current) => [
+        ...current.slice(-79),
+        {
+          id: createMessageId(),
+          user: "System",
+          senderId: "system",
+          text: `You tipped KSh ${tipAmount.toLocaleString("en-KE")} 🎁`,
+        },
+      ]);
+
+      setTipOpen(false);
+      Alert.alert("Thank you!", `You sent a KSh ${tipAmount} tip.`);
+    } catch (err: any) {
+      Alert.alert(
+        "Tip failed",
+        err?.message || "You might not have enough minutes in your wallet."
+      );
+    } finally {
+      setSendingTip(false);
+    }
+  };
+
+  // M-Pesa STK Push Logic
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const handleMpesaTip = async () => {
+    if (!phoneNumber.trim()) {
+      Alert.alert("Phone number required", "Enter the M-Pesa phone number.");
+      return;
+    }
+
+    setMpesaBusy(true);
+    setMpesaStatus("idle");
+    setMpesaMessage("");
+
+    try {
+      const { data, error } = await supabase.functions.invoke("mpesa-stk-push", {
+        body: { amountKes: tipAmount, phoneNumber: phoneNumber.trim() },
+      });
+
+      if (error) throw new Error(error.message || "Unable to start the M-Pesa payment.");
+
+      const checkoutId = data?.checkoutRequestId || data?.checkout_request_id || data?.CheckoutRequestID;
+      if (!checkoutId) throw new Error("M-Pesa did not return a checkout reference.");
+
+      setMpesaStatus("pending");
+      setMpesaMessage("STK Push sent. Enter your M-Pesa PIN to complete the tip.");
+
+      // Poll for status
+      let paid = false;
+      for (let attempt = 0; attempt < 12; attempt++) {
+        await wait(5000);
+        const { data: statusData } = await supabase
+          .from("mpesa_minute_payments")
+          .select("status")
+          .eq("checkout_request_id", checkoutId)
+          .maybeSingle();
+
+        if (statusData?.status === "paid") {
+          paid = true;
+          break;
+        }
+        if (statusData?.status === "failed") {
+          throw new Error("The M-Pesa payment failed or was cancelled.");
+        }
+      }
+
+      if (!paid) {
+        throw new Error("Payment is still pending. Check your M-Pesa messages and try again.");
+      }
+
+      // Payment succeeded! Now execute the tip in the database
+      setMpesaMessage("Payment received. Transferring tip to creator...");
+      
+      const { error: tipError } = await supabase.rpc("send_live_tip", {
+        p_creator_id: creatorId,
+        p_session_id: usageId,
+        p_amount_minutes: tipAmount,
+      });
+
+      if (tipError) throw tipError;
+
+      // Broadcast to chat
+      const payload = encodeUtf8(
+        JSON.stringify({
+          type: "entstream-tip",
+          amount: tipAmount,
+          sender: room.localParticipant.name || "Viewer",
+          senderName: room.localParticipant.name || "Viewer",
+          senderId: localIdentity,
+          timestamp: Date.now(),
+        })
+      );
+      await room.localParticipant.publishData(payload, { reliable: true });
+
+      setMessages((current) => [
+        ...current.slice(-79),
+        {
+          id: createMessageId(),
+          user: "System",
+          senderId: "system",
+          text: `You tipped KSh ${tipAmount.toLocaleString("en-KE")} 🎁`,
+        },
+      ]);
+
+      setMpesaStatus("paid");
+      setMpesaMessage(`Success! You tipped KSh ${tipAmount}.`);
+      setTimeout(() => setTipOpen(false), 2000);
+
+    } catch (err: any) {
+      setMpesaStatus("failed");
+      setMpesaMessage(err?.message || "Payment failed. Please try again.");
+    } finally {
+      setMpesaBusy(false);
     }
   };
 
@@ -608,14 +965,34 @@ function ViewerRoom({
     }
   };
 
-  const renderMessage = ({ item }: { item: ChatMessage }) => (
-    <View style={styles.chatMessage}>
-      <Text style={[styles.chatUser, item.mine && styles.myChatUser]}>
-        {item.user}
-      </Text>
-      <Text style={styles.chatText}>{item.text}</Text>
-    </View>
-  );
+  const renderMessage = ({ item }: { item: ChatMessage }) => {
+    const isSystem = item.senderId === "system";
+    return (
+      <View style={styles.chatMessageWrapper}>
+        <Avatar name={item.user} uri={item.senderAvatar} size={28} />
+        <View style={[styles.chatMessageBubble, isSystem && styles.systemBubble]}>
+          <Text style={[styles.chatUser, item.mine && styles.myChatUser, isSystem && styles.systemUser]}>
+            {item.user}
+          </Text>
+          {item.isMedia ? (
+            <View style={styles.mediaContainer}>
+              {item.mediaType === "video" ? (
+                <ChatVideo url={item.mediaUrl!} />
+              ) : (
+                <Image
+                  source={{ uri: item.mediaUrl }}
+                  style={styles.chatImage}
+                  resizeMode="cover"
+                />
+              )}
+            </View>
+          ) : (
+            <Text style={[styles.chatText, isSystem && styles.systemText]}>{item.text}</Text>
+          )}
+        </View>
+      </View>
+    );
+  };
 
   const displayedMinutes =
     remainingSeconds === null
@@ -706,28 +1083,6 @@ function ViewerRoom({
                   ? "The creator is connected, but their camera has not started yet."
                   : "Joining the creator's camera..."}
             </Text>
-            {cameraWaitExpired && roomConnected ? (
-              <Pressable
-                style={styles.retryVideoButton}
-                onPress={() => {
-                  participants.forEach((participant: any) =>
-                    participant.trackPublications?.forEach?.(
-                      (publication: any) => {
-                        if (publication.source === Track.Source.Camera) {
-                          try {
-                            publication.setSubscribed(true);
-                          } catch {}
-                        }
-                      }
-                    )
-                  );
-                  setCameraWaitExpired(false);
-                }}
-              >
-                <Feather name="refresh-cw" size={14} color={COLORS.textInverse} />
-                <Text style={styles.retryVideoText}>Retry video</Text>
-              </Pressable>
-            ) : null}
           </View>
         )}
 
@@ -926,7 +1281,7 @@ function ViewerRoom({
       >
         <KeyboardAvoidingView
           style={styles.modalRoot}
-          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          behavior="padding"
           keyboardVerticalOffset={0}
         >
           <Pressable
@@ -941,6 +1296,8 @@ function ViewerRoom({
             style={[
               styles.chatSheet,
               {
+                paddingTop:
+                  Math.max(insets.top, Platform.OS === "android" ? 24 : 0) + 10,
                 paddingBottom:
                   Math.max(insets.bottom, Platform.OS === "android" ? 32 : 0) +
                   (Platform.OS === "ios" ? 25 : 14),
@@ -975,6 +1332,7 @@ function ViewerRoom({
               renderItem={renderMessage}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ paddingBottom: 20 }}
               ListEmptyComponent={
                 <Text style={styles.emptySheetChat}>
                   No messages yet. Be the first to say hello.
@@ -983,6 +1341,18 @@ function ViewerRoom({
             />
 
             <View style={styles.sheetComposerRow}>
+              <Pressable
+                style={styles.attachButton}
+                onPress={pickMedia}
+                disabled={uploading}
+              >
+                {uploading ? (
+                  <ActivityIndicator size="small" color={C.orange} />
+                ) : (
+                  <Feather name="image" size={20} color={C.muted} />
+                )}
+              </Pressable>
+
               <TextInput
                 value={message}
                 onChangeText={setMessage}
@@ -1130,6 +1500,22 @@ function ViewerRoom({
               </Pressable>
             </View>
 
+            {/* Payment Method Toggle */}
+            <View style={styles.paymentToggle}>
+              <Pressable
+                style={[styles.toggleBtn, tipPaymentMethod === "wallet" && styles.toggleBtnActive]}
+                onPress={() => setTipPaymentMethod("wallet")}
+              >
+                <Text style={[styles.toggleText, tipPaymentMethod === "wallet" && styles.toggleTextActive]}>Use Wallet</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.toggleBtn, tipPaymentMethod === "mpesa" && styles.toggleBtnActive]}
+                onPress={() => setTipPaymentMethod("mpesa")}
+              >
+                <Text style={[styles.toggleText, tipPaymentMethod === "mpesa" && styles.toggleTextActive]}>Pay with M-Pesa</Text>
+              </Pressable>
+            </View>
+
             <Text style={styles.tipSectionLabel}>CHOOSE YOUR TIP</Text>
 
             <View style={styles.tipAmounts}>
@@ -1179,6 +1565,25 @@ function ViewerRoom({
               />
             </View>
 
+            {/* Show Phone input ONLY if M-Pesa is selected */}
+            {tipPaymentMethod === "mpesa" && (
+              <>
+                <Text style={styles.tipCustomLabel}>M-PESA PHONE NUMBER</Text>
+                <View style={[styles.tipCustomAmount, { borderColor: COLORS.border }]}>
+                  <Feather name="phone" size={16} color={COLORS.textTertiary} style={{ marginRight: 8 }} />
+                  <TextInput
+                    style={styles.tipCustomInput}
+                    value={phoneNumber}
+                    onChangeText={setPhoneNumber}
+                    placeholder="e.g. 0712345678"
+                    placeholderTextColor={COLORS.textTertiary}
+                    keyboardType="phone-pad"
+                    maxLength={15}
+                  />
+                </View>
+              </>
+            )}
+
             <View style={styles.tipSplit}>
               <View style={styles.tipSplitRow}>
                 <Text style={styles.tipSplitLabel}>Total tip</Text>
@@ -1208,18 +1613,36 @@ function ViewerRoom({
               </View>
             </View>
 
-            <View style={styles.tipNotice}>
-              <Feather name="info" size={17} color={COLORS.primary} />
-              <Text style={styles.tipNoticeText}>
-                Payments are not connected yet. You will not be charged.
-              </Text>
-            </View>
+            {/* M-Pesa Status Message */}
+            {mpesaMessage ? (
+              <View style={[
+                styles.mpesaNotice,
+                mpesaStatus === "paid" && styles.mpesaNoticeSuccess,
+                mpesaStatus === "failed" && styles.mpesaNoticeFailed,
+              ]}>
+                <Text style={styles.mpesaNoticeText}>{mpesaMessage}</Text>
+              </View>
+            ) : null}
 
-            <Pressable disabled style={styles.tipPaymentDisabled}>
-              <Feather name="lock" size={16} color={COLORS.textTertiary} />
-              <Text style={styles.tipPaymentDisabledText}>
-                Payments coming soon
-              </Text>
+            {/* Action Button */}
+            <Pressable
+              disabled={(sendingTip || mpesaBusy || tipAmount <= 0) || (tipPaymentMethod === "mpesa" && !phoneNumber.trim())}
+              style={[
+                styles.tipPaymentButton,
+                ((sendingTip || mpesaBusy || tipAmount <= 0) || (tipPaymentMethod === "mpesa" && !phoneNumber.trim())) && { opacity: 0.5 },
+              ]}
+              onPress={tipPaymentMethod === "wallet" ? handleSendTip : handleMpesaTip}
+            >
+              {sendingTip || mpesaBusy ? (
+                <ActivityIndicator color={COLORS.textInverse} size="small" />
+              ) : (
+                <Text style={styles.tipPaymentButtonText}>
+                  {tipPaymentMethod === "wallet" 
+                    ? `SEND TIP (KSh ${tipAmount.toLocaleString("en-KE")})`
+                    : `PAY KSh ${tipAmount.toLocaleString("en-KE")} WITH M-PESA`
+                  }
+                </Text>
+              )}
             </Pressable>
           </View>
         </View>
@@ -1307,6 +1730,7 @@ export default function StreamScreen() {
     null
   );
   const [streamTitle, setStreamTitle] = useState("Live on EntStream");
+  const [creatorId, setCreatorId] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -1335,6 +1759,10 @@ export default function StreamScreen() {
           throw new Error(
             "This live stream has ended or is no longer available."
           );
+        }
+
+        if (active) {
+          setCreatorId(liveSession.creator_id);
         }
 
         const { data: authData, error: authError } =
@@ -1371,6 +1799,12 @@ export default function StreamScreen() {
           if (data?.code === "INSUFFICIENT_MINUTES") {
             throw new Error(
               "You do not have enough minutes to watch this live stream. Add minutes to your wallet and try again."
+            );
+          }
+
+          if (data?.code === "PENDING_USAGE") {
+             throw new Error(
+              "Your previous viewing session is still closing. Please wait a few seconds and try again."
             );
           }
 
@@ -1422,6 +1856,11 @@ export default function StreamScreen() {
           ) {
             friendly =
               "This live has ended. Refresh your feed to find another live stream.";
+          } else if (
+            /pending|already have a pending/i.test(normalized)
+          ) {
+            friendly =
+              "Your previous viewing session is still closing. Please wait a few seconds and try again.";
           } else if (
             /network|fetch failed|failed to fetch|timeout|connection|enotfound|econn/i.test(
               normalized
@@ -1531,6 +1970,7 @@ export default function StreamScreen() {
         <ViewerRoom
           title={streamTitle}
           usageId={credentials.usageId}
+          creatorId={creatorId}
           onLeave={leaveStream}
           connectionError={connectionError}
         />
@@ -1811,32 +2251,62 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     overflow: "hidden",
   },
-  chatMessage: {
-    alignSelf: "flex-start",
+  chatMessageWrapper: {
     flexDirection: "row",
-    flexWrap: "wrap",
-    maxWidth: width - 90,
+    alignItems: "flex-start",
+    marginBottom: 8,
+    maxWidth: "90%",
+  },
+  chatMessageBubble: {
+    flex: 1,
     backgroundColor: "rgba(0,0,0,0.55)",
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.08)",
     paddingHorizontal: 10,
     paddingVertical: 7,
     borderRadius: RADIUS.md,
-    marginBottom: 5,
+    marginLeft: 8,
+  },
+  systemBubble: {
+    backgroundColor: "rgba(53, 201, 138, 0.15)",
+    borderColor: "rgba(53, 201, 138, 0.3)",
   },
   chatUser: {
     color: C.gold,
     fontSize: 11,
     fontWeight: "900",
-    marginRight: 5,
+    marginBottom: 2,
   },
   myChatUser: {
     color: C.orange,
+  },
+  systemUser: {
+    color: COLORS.success || "#36D399",
   },
   chatText: {
     color: C.white,
     fontSize: 11,
     lineHeight: 16,
+  },
+  systemText: {
+    color: COLORS.success || "#36D399",
+    fontWeight: "700",
+  },
+  mediaContainer: {
+    marginTop: 4,
+    borderRadius: RADIUS.sm,
+    overflow: "hidden",
+  },
+  chatImage: {
+    width: 200,
+    height: 200,
+    borderRadius: RADIUS.sm,
+  },
+  chatVideo: {
+    width: 200,
+    height: 200,
+    borderRadius: RADIUS.sm,
+    backgroundColor: "#111",
   },
   emptyChat: {
     color: "rgba(255,255,255,0.68)",
@@ -1936,6 +2406,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 9,
     paddingTop: 10,
+  },
+  attachButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: COLORS.border,
   },
   sheetInput: {
     flex: 1,
@@ -2052,7 +2530,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: SPACING.xl,
+    marginBottom: SPACING.md,
   },
   tipTitle: {
     color: C.white,
@@ -2071,6 +2549,32 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.border,
     alignItems: "center",
     justifyContent: "center",
+  },
+  paymentToggle: {
+    flexDirection: "row",
+    backgroundColor: COLORS.background,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginBottom: SPACING.lg,
+    padding: 3,
+  },
+  toggleBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    alignItems: "center",
+    borderRadius: RADIUS.sm,
+  },
+  toggleBtnActive: {
+    backgroundColor: COLORS.surfaceRaised || COLORS.surface,
+  },
+  toggleText: {
+    color: COLORS.textTertiary,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  toggleTextActive: {
+    color: COLORS.textPrimary,
   },
   tipSectionLabel: {
     color: C.muted,
@@ -2144,7 +2648,7 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.md,
     padding: SPACING.md,
     gap: SPACING.sm,
-    marginBottom: SPACING.sm,
+    marginBottom: SPACING.md,
   },
   tipSplitRow: {
     flexDirection: "row",
@@ -2171,34 +2675,40 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "800",
   },
-  tipNotice: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 9,
-    backgroundColor: `${COLORS.primary}14`,
+  mpesaNotice: {
+    backgroundColor: `${COLORS.primary}10`,
+    borderWidth: 1,
+    borderColor: `${COLORS.primary}30`,
     borderRadius: RADIUS.md,
     padding: SPACING.sm,
-    marginBottom: SPACING.sm,
+    marginBottom: SPACING.md,
   },
-  tipNoticeText: {
-    color: C.muted,
+  mpesaNoticeSuccess: {
+    backgroundColor: `${COLORS.success || '#35C98A'}10`,
+    borderColor: `${COLORS.success || '#35C98A'}38`,
+  },
+  mpesaNoticeFailed: {
+    backgroundColor: `${COLORS.danger}10`,
+    borderColor: `${COLORS.danger}38`,
+  },
+  mpesaNoticeText: {
+    color: COLORS.textSecondary,
     fontSize: 11,
     lineHeight: 16,
-    flex: 1,
   },
-  tipPaymentDisabled: {
-    minHeight: 50,
+  tipPaymentButton: {
+    minHeight: 54,
     borderRadius: RADIUS.md,
-    backgroundColor: COLORS.border,
+    backgroundColor: COLORS.success || "#36D399",
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 9,
+    marginTop: SPACING.sm,
   },
-  tipPaymentDisabledText: {
-    color: C.muted,
+  tipPaymentButtonText: {
+    color: "#000",
     fontSize: 13,
-    fontWeight: "800",
+    fontWeight: "900",
   },
 
   moreModal: {

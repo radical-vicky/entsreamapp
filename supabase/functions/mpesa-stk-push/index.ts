@@ -55,6 +55,19 @@ Deno.serve(async (req: Request) => {
   const passkey = Deno.env.get("MPESA_PASSKEY");
   const shortcode = Deno.env.get("MPESA_SHORTCODE");
   const callbackUrl = Deno.env.get("MPESA_CALLBACK_URL");
+  const shortcodeType = (Deno.env.get("MPESA_SHORTCODE_TYPE") || "paybill").toLowerCase();
+  
+  // Read the environment variable
+  const mpesaEnvironment = (Deno.env.get("MPESA_ENVIRONMENT") || "sandbox").toLowerCase();
+  const isProduction = mpesaEnvironment === "production" || mpesaEnvironment === "prod";
+  const baseUrl = isProduction 
+    ? "https://api.safaricom.co.ke" 
+    : "https://sandbox.safaricom.co.ke";
+
+  // Determine Transaction Type dynamically based on secret
+  const transactionType = (shortcodeType === "till" || shortcodeType === "buygoods")
+    ? "CustomerBuyGoodsOnline"
+    : "CustomerPayBillOnline";
 
   if (!supabaseUrl || !anonKey || !serviceKey || !consumerKey ||
       !consumerSecret || !passkey || !shortcode || !callbackUrl) {
@@ -107,8 +120,9 @@ Deno.serve(async (req: Request) => {
 
     try {
       const basic = btoa(`${consumerKey}:${consumerSecret}`);
+      
       const tokenResponse = await fetch(
-        "https://sandbox.safaricom.co.ke/oauth/v1/generate?grant_type=client_credentials",
+        `${baseUrl}/oauth/v1/generate?grant_type=client_credentials`,
         { headers: { Authorization: `Basic ${basic}` } },
       );
       const tokenData = await tokenResponse.json();
@@ -121,7 +135,7 @@ Deno.serve(async (req: Request) => {
       const password = btoa(`${shortcode}${passkey}${timestamp}`);
 
       const stkResponse = await fetch(
-        "https://sandbox.safaricom.co.ke/mpesa/stkpush/v1/processrequest",
+        `${baseUrl}/mpesa/stkpush/v1/processrequest`,
         {
           method: "POST",
           headers: {
@@ -132,7 +146,7 @@ Deno.serve(async (req: Request) => {
             BusinessShortCode: shortcode,
             Password: password,
             Timestamp: timestamp,
-            TransactionType: "CustomerPayBillOnline",
+            TransactionType: transactionType,
             Amount: amount,
             PartyA: phone,
             PartyB: shortcode,

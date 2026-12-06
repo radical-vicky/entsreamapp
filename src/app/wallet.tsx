@@ -9,15 +9,17 @@ import {
   ActivityIndicator,
   RefreshControl,
 } from 'react-native';
-import {
-  SafeAreaView,
-  useSafeAreaInsets,
-} from 'react-native-safe-area-context';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { supabase } from '../lib/supabase';
 import { useAlert } from '../lib/alert';
-import { COLORS, RADIUS, SCREEN, SPACING, TYPOGRAPHY } from '../theme';
+
+const ORANGE = '#FF9626';
+const ORANGE_LIGHT = '#FFB15C';
+const BG = '#08090B';
+const CARD = '#111317';
+const MUTED = '#85878D';
 
 type MinuteWallet = {
   freeSeconds: number;
@@ -136,7 +138,6 @@ const getTransactionSeconds = (transaction: MinuteTransaction) => {
 
 export default function WalletScreen() {
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const { showAlert } = useAlert();
 
   const [wallet, setWallet] = useState<MinuteWallet>({
@@ -151,104 +152,96 @@ export default function WalletScreen() {
   const [walletError, setWalletError] = useState('');
   const [minuteAmount, setMinuteAmount] = useState('100');
   const requestedMinutes = Number(minuteAmount);
-  const validMinuteAmount =
-    Number.isSafeInteger(requestedMinutes) &&
-    requestedMinutes >= 1 &&
-    requestedMinutes <= 150000;
+  const validMinuteAmount = Number.isSafeInteger(requestedMinutes) && requestedMinutes >= 1 && requestedMinutes <= 150000;
   const [phoneNumber, setPhoneNumber] = useState('');
   const [paymentBusy, setPaymentBusy] = useState(false);
-  const [paymentStatus, setPaymentStatus] = useState<
-    'idle' | 'pending' | 'paid' | 'failed'
-  >('idle');
+  const [paymentStatus, setPaymentStatus] = useState<'idle' | 'pending' | 'paid' | 'failed'>('idle');
   const [paymentMessage, setPaymentMessage] = useState('');
   const [pendingCheckoutId, setPendingCheckoutId] = useState('');
 
   const totalSeconds = wallet.freeSeconds + wallet.paidSeconds;
   const totalMinutes = totalSeconds / 60;
 
-  const loadWallet = useCallback(
-    async (isRefresh = false) => {
-      if (isRefresh) {
-        setRefreshing(true);
+  const loadWallet = useCallback(async (isRefresh = false) => {
+    if (isRefresh) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+
+    setWalletError('');
+
+    try {
+      const {
+        data: { user },
+        error: authError,
+      } = await supabase.auth.getUser();
+
+      if (authError || !user) {
+        throw new Error('Your session has expired. Please sign in again.');
+      }
+
+      const [minuteResult, earningsResult, transactionResult] =
+        await Promise.all([
+          supabase.rpc('get_minute_wallet'),
+
+          supabase
+            .from('creator_wallets')
+            .select('balance')
+            .eq('creator_id', user.id)
+            .maybeSingle(),
+
+          supabase
+            .from('minute_wallet_transactions')
+            .select('*')
+            .eq('user_id', user.id)
+            .order('created_at', { ascending: false })
+            .limit(10),
+        ]);
+
+      if (minuteResult.error) throw minuteResult.error;
+
+      setWallet(getWalletValues(minuteResult.data));
+
+      if (earningsResult.error) {
+        console.warn(
+          'Creator earnings could not be loaded:',
+          earningsResult.error.message
+        );
+        setCreatorEarnings(0);
       } else {
-        setLoading(true);
+        setCreatorEarnings(Number(earningsResult.data?.balance || 0));
       }
 
-      setWalletError('');
-
-      try {
-        const {
-          data: { user },
-          error: authError,
-        } = await supabase.auth.getUser();
-
-        if (authError || !user) {
-          throw new Error('Your session has expired. Please sign in again.');
-        }
-
-        const [minuteResult, earningsResult, transactionResult] =
-          await Promise.all([
-            supabase.rpc('get_minute_wallet'),
-
-            supabase
-              .from('creator_wallets')
-              .select('balance')
-              .eq('creator_id', user.id)
-              .maybeSingle(),
-
-            supabase
-              .from('minute_wallet_transactions')
-              .select('*')
-              .eq('user_id', user.id)
-              .order('created_at', { ascending: false })
-              .limit(10),
-          ]);
-
-        if (minuteResult.error) throw minuteResult.error;
-
-        setWallet(getWalletValues(minuteResult.data));
-
-        if (earningsResult.error) {
-          console.warn(
-            'Creator earnings could not be loaded:',
-            earningsResult.error.message
-          );
-          setCreatorEarnings(0);
-        } else {
-          setCreatorEarnings(Number(earningsResult.data?.balance || 0));
-        }
-
-        if (transactionResult.error) {
-          console.warn(
-            'Minute transactions could not be loaded:',
-            transactionResult.error.message
-          );
-          setTransactions([]);
-        } else {
-          setTransactions(
-            (transactionResult.data || []) as MinuteTransaction[]
-          );
-        }
-      } catch (error: any) {
-        const message =
-          error?.message ||
-          error?.details ||
-          'Unable to load your wallet. Please try again.';
-
-        setWalletError(message);
-
-        showAlert({
-          type: 'error',
-          title: 'Wallet unavailable',
-          message,
-        });
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
+      if (transactionResult.error) {
+        console.warn(
+          'Minute transactions could not be loaded:',
+          transactionResult.error.message
+        );
+        setTransactions([]);
+      } else {
+        setTransactions(
+          (transactionResult.data || []) as MinuteTransaction[]
+        );
       }
-    },
-    [showAlert]
-  );
+    } catch (error: any) {
+      const message =
+        error?.message ||
+        error?.details ||
+        'Unable to load your wallet. Please try again.';
+
+      setWalletError(message);
+
+      showAlert({
+        type: 'error',
+        title: 'Wallet unavailable',
+        message,
+      });
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [showAlert]);
 
   useEffect(() => {
     loadWallet();
@@ -264,7 +257,8 @@ export default function WalletScreen() {
     new Promise((resolve) => setTimeout(resolve, milliseconds));
 
   const checkPaymentStatus = async (checkoutId: string) => {
-    for (let attempt = 0; attempt < 18; attempt += 1) {
+    // Poll for up to 2 minutes (24 attempts * 5s)
+    for (let attempt = 0; attempt < 24; attempt += 1) {
       await wait(5000);
 
       const { data, error } = await supabase
@@ -292,9 +286,7 @@ export default function WalletScreen() {
 
       if (data?.status === 'failed') {
         setPaymentStatus('failed');
-        setPaymentMessage(
-          'The M-Pesa payment was not completed. You can try again.'
-        );
+        setPaymentMessage('The M-Pesa payment was not completed. You can try again.');
         setPendingCheckoutId('');
         return;
       }
@@ -323,8 +315,7 @@ export default function WalletScreen() {
       showAlert({
         type: 'error',
         title: 'Phone number required',
-        message:
-          'Enter the M-Pesa phone number that should receive the payment prompt.',
+        message: 'Enter the M-Pesa phone number that should receive the payment prompt.',
       });
       return;
     }
@@ -334,15 +325,12 @@ export default function WalletScreen() {
     setPaymentMessage('');
 
     try {
-      const { data, error } = await supabase.functions.invoke(
-        'mpesa-stk-push',
-        {
-          body: {
-            amountKes: requestedMinutes,
-            phoneNumber: trimmedPhone,
-          },
-        }
-      );
+      const { data, error } = await supabase.functions.invoke('mpesa-stk-push', {
+        body: {
+          amountKes: requestedMinutes,
+          phoneNumber: trimmedPhone,
+        },
+      });
 
       if (error) {
         let detail = error.message || 'Unable to start the M-Pesa payment.';
@@ -373,10 +361,10 @@ export default function WalletScreen() {
       setPendingCheckoutId(String(checkoutId));
       setPaymentStatus('pending');
       setPaymentMessage(
-        data?.message ||
-          'STK Push sent. Enter your M-Pesa PIN on your phone to complete the payment.'
+        'STK Push sent. Enter your M-Pesa PIN on your phone to complete the payment.'
       );
 
+      // Check the server-side payment row until the callback confirms or rejects it.
       await checkPaymentStatus(String(checkoutId));
     } catch (error: any) {
       const message =
@@ -403,7 +391,7 @@ export default function WalletScreen() {
     return (
       <SafeAreaView style={styles.container} edges={['top']}>
         <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color={COLORS.primary} />
+          <ActivityIndicator size="large" color={ORANGE} />
           <Text style={styles.loadingText}>Loading your wallet...</Text>
         </View>
       </SafeAreaView>
@@ -412,41 +400,38 @@ export default function WalletScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      {/* HEADER (matches profile / settings / earnings) */}
       <View style={styles.header}>
         <TouchableOpacity
           onPress={() => router.back()}
-          style={styles.backBtn}
+          style={styles.headerButton}
           accessibilityLabel="Go back"
-          hitSlop={12}
         >
-          <Feather name="arrow-left" size={24} color={COLORS.textPrimary} />
+          <Feather name="arrow-left" size={20} color="#E8E8E8" />
         </TouchableOpacity>
 
-        <Text style={styles.headerTitle}>Wallet</Text>
+        <View style={styles.headerCenter}>
+          <Text style={styles.headerTitle}>Wallet</Text>
+          <Text style={styles.headerSubtitle}>Your balance and earnings</Text>
+        </View>
 
         <TouchableOpacity
           onPress={() => loadWallet(true)}
-          style={styles.backBtn}
+          style={styles.headerButton}
           accessibilityLabel="Refresh wallet"
-          hitSlop={12}
         >
-          <Feather name="refresh-cw" size={20} color={COLORS.primary} />
+          <Feather name="refresh-cw" size={17} color={ORANGE} />
         </TouchableOpacity>
       </View>
 
       <ScrollView
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: insets.bottom + SPACING.xxl },
-        ]}
+        contentContainerStyle={styles.scrollContent}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
             onRefresh={() => loadWallet(true)}
-            tintColor={COLORS.primary}
-            colors={[COLORS.primary]}
+            tintColor={ORANGE}
+            colors={[ORANGE]}
           />
         }
       >
@@ -456,7 +441,7 @@ export default function WalletScreen() {
             onPress={() => loadWallet(true)}
             activeOpacity={0.8}
           >
-            <Feather name="alert-circle" size={17} color={COLORS.primary} />
+            <Feather name="alert-circle" size={17} color={ORANGE_LIGHT} />
             <View style={{ flex: 1 }}>
               <Text style={styles.errorTitle}>Wallet could not refresh</Text>
               <Text style={styles.errorText}>{walletError}</Text>
@@ -465,7 +450,6 @@ export default function WalletScreen() {
           </TouchableOpacity>
         ) : null}
 
-        {/* BALANCE CARD */}
         <View style={styles.balanceCard}>
           <View style={styles.balanceTop}>
             <View>
@@ -524,7 +508,6 @@ export default function WalletScreen() {
           </Text>
         </View>
 
-        {/* MINUTE WALLET */}
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>MINUTE WALLET</Text>
           <Text style={styles.sectionHint}>TIME CREDIT</Text>
@@ -540,16 +523,12 @@ export default function WalletScreen() {
             </View>
           </View>
 
-          <Text style={styles.packageLabel}>
-            HOW MANY MINUTES DO YOU WANT?
-          </Text>
+          <Text style={styles.packageLabel}>HOW MANY MINUTES DO YOU WANT?</Text>
           <TextInput
             value={minuteAmount}
-            onChangeText={(value) =>
-              setMinuteAmount(value.replace(/[^0-9]/g, ''))
-            }
+            onChangeText={(value) => setMinuteAmount(value.replace(/[^0-9]/g, ''))}
             placeholder="Enter minutes"
-            placeholderTextColor={COLORS.textTertiary}
+            placeholderTextColor="#666970"
             keyboardType="number-pad"
             maxLength={6}
             editable={!paymentBusy}
@@ -558,9 +537,7 @@ export default function WalletScreen() {
           <View style={styles.amountPreview}>
             <Text style={styles.amountPreviewLabel}>YOU WILL PAY</Text>
             <Text style={styles.amountPreviewValue}>
-              {validMinuteAmount
-                ? `KSh ${requestedMinutes.toLocaleString('en-KE')}`
-                : 'Enter 1–150,000'}
+              {validMinuteAmount ? `KSh ${requestedMinutes.toLocaleString('en-KE')}` : 'Enter 1–150,000'}
             </Text>
           </View>
 
@@ -569,7 +546,7 @@ export default function WalletScreen() {
             value={phoneNumber}
             onChangeText={setPhoneNumber}
             placeholder="e.g. 0712345678"
-            placeholderTextColor={COLORS.textTertiary}
+            placeholderTextColor="#666970"
             keyboardType="phone-pad"
             autoComplete="tel"
             textContentType="telephoneNumber"
@@ -579,13 +556,16 @@ export default function WalletScreen() {
           />
 
           <TouchableOpacity
-            style={[styles.payButton, paymentBusy && styles.payButtonDisabled]}
+            style={[
+              styles.payButton,
+              paymentBusy && styles.payButtonDisabled,
+            ]}
             onPress={handleAddMinutes}
             activeOpacity={0.85}
             disabled={paymentBusy || !validMinuteAmount}
           >
             {paymentBusy ? (
-              <ActivityIndicator color={COLORS.textInverse} size="small" />
+              <ActivityIndicator color="#15110D" size="small" />
             ) : null}
             <Text style={styles.payButtonText}>
               {paymentBusy
@@ -623,8 +603,7 @@ export default function WalletScreen() {
           </Text>
         </View>
 
-        {/* CREATOR EARNINGS */}
-        <View style={[styles.sectionHeader, { marginTop: SPACING.lg }]}>
+        <View style={[styles.sectionHeader, { marginTop: 27 }]}>
           <Text style={styles.sectionTitle}>CREATOR EARNINGS</Text>
           <TouchableOpacity onPress={handleEarnings}>
             <Text style={styles.sectionAction}>VIEW DETAILS</Text>
@@ -684,13 +663,12 @@ export default function WalletScreen() {
           </View>
 
           <Text style={styles.revenueNote}>
-            Every paid viewer-minute generates KSh 1.00 gross. You receive KSh
-            0.80; EntStream receives KSh 0.20.
+            Every paid viewer-minute generates KSh 1.00 gross. You receive
+            KSh 0.80; EntStream receives KSh 0.20.
           </Text>
         </View>
 
-        {/* ACTIVITY */}
-        <View style={[styles.sectionHeader, { marginTop: SPACING.lg }]}>
+        <View style={[styles.sectionHeader, { marginTop: 28 }]}>
           <Text style={styles.sectionTitle}>RECENT ACTIVITY</Text>
           <Text style={styles.sectionHint}>
             {transactions.length} TRANSACTIONS
@@ -701,8 +679,8 @@ export default function WalletScreen() {
           <View style={styles.emptyCard}>
             <Text style={styles.emptyTitle}>Nothing here yet</Text>
             <Text style={styles.emptyText}>
-              Your minute grants, purchases, refunds and live usage will appear
-              here.
+              Your minute grants, purchases, refunds and live usage will
+              appear here.
             </Text>
           </View>
         ) : (
@@ -714,7 +692,10 @@ export default function WalletScreen() {
               return (
                 <View key={transaction.id} style={styles.transactionRow}>
                   <View style={styles.transactionDetails}>
-                    <Text style={styles.transactionTitle} numberOfLines={1}>
+                    <Text
+                      style={styles.transactionTitle}
+                      numberOfLines={1}
+                    >
                       {getTransactionLabel(transaction)}
                     </Text>
                     <Text style={styles.transactionDate}>
@@ -736,83 +717,98 @@ export default function WalletScreen() {
             })}
           </View>
         )}
+
+        <View style={{ height: 35 }} />
       </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
-
+  container: {
+    flex: 1,
+    backgroundColor: BG,
+  },
   loadingContainer: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   loadingText: {
-    color: COLORS.textTertiary,
+    color: MUTED,
     fontSize: 12,
-    marginTop: SPACING.sm,
+    marginTop: 12,
   },
-
   scrollContent: {
-    paddingHorizontal: SCREEN.paddingX,
-    paddingTop: SPACING.xs,
+    paddingHorizontal: 18,
+    paddingTop: 9,
+    paddingBottom: 30,
   },
-
-  // HEADER
   header: {
+    height: 62,
+    paddingHorizontal: 18,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: SCREEN.paddingX,
-    paddingVertical: SPACING.md,
   },
-  backBtn: { padding: 4, marginLeft: -4 },
+  headerButton: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: '#15171B',
+    borderWidth: 1,
+    borderColor: '#22252A',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerCenter: {
+    alignItems: 'center',
+  },
   headerTitle: {
-    ...TYPOGRAPHY.h2,
-    fontSize: 22,
-    color: COLORS.textPrimary,
-    letterSpacing: -0.6,
+    color: '#F5F5F5',
+    fontSize: 17,
+    fontWeight: '800',
+    letterSpacing: 0.2,
   },
-
-  // ERROR
+  headerSubtitle: {
+    color: '#777A80',
+    fontSize: 10,
+    marginTop: 3,
+  },
   errorCard: {
     flexDirection: 'row',
-    gap: SPACING.sm,
+    gap: 11,
     alignItems: 'flex-start',
-    backgroundColor: `${COLORS.primary}12`,
-    borderColor: `${COLORS.primary}38`,
+    backgroundColor: '#1B1510',
+    borderColor: '#4A3020',
     borderWidth: 1,
-    borderRadius: RADIUS.md,
-    padding: SPACING.md,
-    marginBottom: SPACING.md,
+    borderRadius: 13,
+    padding: 13,
+    marginBottom: 13,
   },
   errorTitle: {
-    color: COLORS.primary,
+    color: '#FFC18A',
     fontSize: 12,
     fontWeight: '800',
   },
   errorText: {
-    color: COLORS.textSecondary,
+    color: '#A5A5A5',
     fontSize: 10,
     marginTop: 4,
   },
   errorRetry: {
-    color: COLORS.primary,
+    color: ORANGE,
     fontSize: 10,
     fontWeight: '800',
     marginTop: 6,
   },
-
-  // BALANCE
   balanceCard: {
-    backgroundColor: COLORS.surface,
-    borderRadius: RADIUS.lg,
+    backgroundColor: '#121416',
+    borderRadius: 18,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: SPACING.lg,
-    marginTop: SPACING.xs,
+    borderColor: '#30251D',
+    padding: 19,
+    marginTop: 8,
   },
   balanceTop: {
     flexDirection: 'row',
@@ -828,52 +824,64 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
-    backgroundColor: COLORS.primary,
+    backgroundColor: ORANGE,
   },
   eyebrow: {
-    color: COLORS.primary,
+    color: ORANGE_LIGHT,
     fontSize: 9,
     fontWeight: '800',
     letterSpacing: 1.3,
   },
   balanceCaption: {
-    color: COLORS.textTertiary,
+    color: '#777A80',
     fontSize: 10,
     marginTop: 6,
+  },
+  clockIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 13,
+    backgroundColor: '#291D15',
+    borderWidth: 1,
+    borderColor: '#49301E',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   balanceValueRow: {
     flexDirection: 'row',
     alignItems: 'baseline',
-    marginTop: SPACING.lg,
-    gap: SPACING.xs,
+    marginTop: 23,
+    gap: 9,
   },
   balanceValue: {
-    color: COLORS.textPrimary,
+    color: '#F5F1EC',
     fontSize: 48,
     fontWeight: '800',
     letterSpacing: -2,
   },
   balanceUnit: {
-    color: COLORS.primary,
+    color: ORANGE,
     fontSize: 10,
     fontWeight: '800',
     letterSpacing: 1,
   },
   balanceExact: {
-    color: COLORS.textTertiary,
+    color: '#898B90',
     fontSize: 11,
     marginTop: 1,
   },
   balanceDivider: {
     height: 1,
-    backgroundColor: COLORS.border,
-    marginVertical: SPACING.md,
+    backgroundColor: '#292B2D',
+    marginVertical: 19,
   },
   breakdown: {
     flexDirection: 'row',
     alignItems: 'center',
   },
-  breakdownItem: { flex: 1 },
+  breakdownItem: {
+    flex: 1,
+  },
   breakdownHeading: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -883,22 +891,22 @@ const styles = StyleSheet.create({
     width: 7,
     height: 7,
     borderRadius: 3.5,
-    backgroundColor: COLORS.textTertiary,
+    backgroundColor: '#B5B8B4',
   },
   paidIndicator: {
     width: 7,
     height: 7,
     borderRadius: 3.5,
-    backgroundColor: COLORS.primary,
+    backgroundColor: ORANGE,
   },
   breakdownLabel: {
-    color: COLORS.textTertiary,
+    color: '#85878D',
     fontSize: 9,
     fontWeight: '800',
     letterSpacing: 0.6,
   },
   breakdownValue: {
-    color: COLORS.textPrimary,
+    color: '#E7E5DF',
     fontSize: 16,
     fontWeight: '800',
     marginTop: 8,
@@ -906,139 +914,172 @@ const styles = StyleSheet.create({
   breakdownSeparator: {
     width: 1,
     height: 37,
-    backgroundColor: COLORS.border,
-    marginHorizontal: SPACING.md,
+    backgroundColor: '#303236',
+    marginHorizontal: 17,
   },
-
   usageNote: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: SPACING.sm,
+    gap: 10,
     paddingHorizontal: 3,
-    paddingVertical: SPACING.sm,
-    marginBottom: SPACING.sm,
+    paddingVertical: 14,
+    marginBottom: 15,
   },
   usageText: {
     flex: 1,
-    color: COLORS.textTertiary,
+    color: '#92949A',
     fontSize: 10,
     lineHeight: 16,
   },
-
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: SPACING.sm,
+    marginBottom: 11,
   },
   sectionTitle: {
-    color: COLORS.textPrimary,
+    color: '#E5E5E5',
     fontSize: 10,
     fontWeight: '800',
     letterSpacing: 1.15,
   },
   sectionHint: {
-    color: COLORS.textTertiary,
+    color: '#696C72',
     fontSize: 9,
     fontWeight: '700',
     letterSpacing: 0.6,
   },
   sectionAction: {
-    color: COLORS.primary,
+    color: ORANGE,
     fontSize: 9,
     fontWeight: '800',
     letterSpacing: 0.6,
   },
-
   purchaseCard: {
-    backgroundColor: COLORS.surface,
-    borderRadius: RADIUS.lg,
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    backgroundColor: CARD,
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: SPACING.md,
+    borderColor: '#24262A',
+    padding: 14,
+  },
+  purchaseIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#291D15',
+    borderWidth: 1,
+    borderColor: '#3C291C',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   purchaseHeading: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.md,
-  },
-  purchaseContent: { flex: 1 },
-  purchaseTitle: {
-    color: COLORS.textPrimary,
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  purchaseSubtitle: {
-    color: COLORS.textTertiary,
-    fontSize: 10,
-    marginTop: 4,
+    gap: 12,
   },
   packageLabel: {
-    color: COLORS.textTertiary,
+    color: '#85878D',
     fontSize: 9,
     fontWeight: '800',
     letterSpacing: 0.8,
-    marginTop: SPACING.md,
-    marginBottom: SPACING.sm,
+    marginTop: 17,
+    marginBottom: 9,
+  },
+  packageGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  packageOption: {
+    width: '31.5%',
+    minHeight: 57,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: '#2A2D32',
+    backgroundColor: '#0D0F12',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+  },
+  packageOptionSelected: {
+    borderColor: ORANGE,
+    backgroundColor: '#281B12',
+  },
+  packageAmount: {
+    color: '#E8E8E8',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  packageAmountSelected: {
+    color: ORANGE_LIGHT,
+  },
+  packageMinutes: {
+    color: '#85878D',
+    fontSize: 9,
+    marginTop: 4,
   },
   minuteInput: {
     height: 54,
-    borderRadius: RADIUS.md,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.background,
-    color: COLORS.textPrimary,
-    paddingHorizontal: SPACING.md,
+    borderColor: '#3A3027',
+    backgroundColor: '#0D0F12',
+    color: '#F5F5F5',
+    paddingHorizontal: 15,
     fontSize: 20,
     fontWeight: '800',
   },
   amountPreview: {
     minHeight: 48,
-    borderRadius: RADIUS.md,
-    backgroundColor: `${COLORS.success || '#35C98A'}10`,
+    borderRadius: 11,
+    backgroundColor: '#171B18',
     borderWidth: 1,
-    borderColor: `${COLORS.success || '#35C98A'}38`,
-    paddingHorizontal: SPACING.md,
-    marginTop: SPACING.xs,
+    borderColor: '#263B2F',
+    paddingHorizontal: 13,
+    marginTop: 9,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
   amountPreviewLabel: {
-    color: COLORS.textTertiary,
+    color: '#8C9890',
     fontSize: 9,
     fontWeight: '800',
     letterSpacing: 0.7,
   },
   amountPreviewValue: {
-    color: COLORS.success || '#35C98A',
+    color: '#35C98A',
     fontSize: 15,
     fontWeight: '900',
   },
   phoneInput: {
     height: 47,
-    borderRadius: RADIUS.md,
+    borderRadius: 11,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.background,
-    color: COLORS.textPrimary,
-    paddingHorizontal: SPACING.md,
+    borderColor: '#303238',
+    backgroundColor: '#0D0F12',
+    color: '#F2F2F2',
+    paddingHorizontal: 13,
     fontSize: 13,
   },
   payButton: {
     minHeight: 47,
-    borderRadius: RADIUS.md,
-    backgroundColor: COLORS.primary,
+    borderRadius: 12,
+    backgroundColor: ORANGE,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: SPACING.sm,
-    marginTop: SPACING.md,
-    paddingHorizontal: SPACING.md,
+    gap: 9,
+    marginTop: 14,
+    paddingHorizontal: 12,
   },
-  payButtonDisabled: { opacity: 0.65 },
+  payButtonDisabled: {
+    opacity: 0.65,
+  },
   payButtonText: {
-    color: COLORS.textInverse,
+    color: '#15110D',
     fontSize: 10,
     fontWeight: '900',
     letterSpacing: 0.35,
@@ -1046,82 +1087,105 @@ const styles = StyleSheet.create({
   paymentNotice: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: SPACING.sm,
-    backgroundColor: `${COLORS.primary}10`,
+    gap: 9,
+    backgroundColor: '#211A13',
     borderWidth: 1,
-    borderColor: `${COLORS.primary}30`,
-    borderRadius: RADIUS.md,
-    padding: SPACING.sm,
-    marginTop: SPACING.sm,
+    borderColor: '#49351F',
+    borderRadius: 11,
+    padding: 11,
+    marginTop: 12,
   },
   paymentNoticeSuccess: {
-    backgroundColor: `${COLORS.success || '#35C98A'}10`,
-    borderColor: `${COLORS.success || '#35C98A'}38`,
+    backgroundColor: '#102019',
+    borderColor: '#24543A',
   },
   paymentNoticeFailed: {
-    backgroundColor: `${COLORS.danger}10`,
-    borderColor: `${COLORS.danger}38`,
+    backgroundColor: '#211A13',
+    borderColor: '#49351F',
   },
   paymentNoticeText: {
     flex: 1,
-    color: COLORS.textSecondary,
+    color: '#C5C5C5',
     fontSize: 10,
     lineHeight: 15,
   },
   checkPaymentButton: {
     alignSelf: 'flex-start',
-    paddingVertical: SPACING.xs,
-    paddingRight: SPACING.xs,
+    paddingVertical: 10,
+    paddingRight: 10,
   },
   checkPaymentText: {
-    color: COLORS.primary,
+    color: ORANGE,
     fontSize: 9,
     fontWeight: '900',
     letterSpacing: 0.6,
   },
   paymentFootnote: {
-    color: COLORS.textTertiary,
+    color: '#73767C',
     fontSize: 9,
     lineHeight: 14,
-    marginTop: SPACING.sm,
+    marginTop: 11,
   },
-
-  // EARNINGS
+  purchaseContent: {
+    flex: 1,
+  },
+  purchaseTitle: {
+    color: '#F0F0EF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  purchaseSubtitle: {
+    color: '#85878D',
+    fontSize: 10,
+    marginTop: 4,
+  },
   earningsCard: {
-    backgroundColor: COLORS.surface,
+    backgroundColor: '#15120F',
     borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.md,
-    padding: SPACING.md,
+    borderColor: '#49301E',
+    borderRadius: 16,
+    padding: 16,
   },
   earningsHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.xs,
+    gap: 9,
+  },
+  earningsIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    backgroundColor: '#291D15',
+    borderWidth: 1,
+    borderColor: '#49301E',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   earningsLabel: {
-    color: COLORS.primary,
+    color: ORANGE_LIGHT,
     fontSize: 9,
     fontWeight: '800',
     letterSpacing: 0.9,
   },
-  earningsSpacer: { flex: 1 },
+  earningsSpacer: {
+    flex: 1,
+  },
   earningsAmount: {
-    color: COLORS.textPrimary,
+    color: '#FFE0C2',
     fontSize: 30,
     fontWeight: '800',
     letterSpacing: -0.7,
-    marginTop: SPACING.md,
+    marginTop: 17,
   },
   earningsDescription: {
-    color: COLORS.textTertiary,
+    color: '#85878D',
     fontSize: 10,
     marginTop: 5,
   },
   earningsDivider: {
     height: 1,
-    backgroundColor: COLORS.border,
-    marginVertical: SPACING.sm,
+    backgroundColor: '#38281D',
+    marginVertical: 15,
   },
   earningsBottom: {
     flexDirection: 'row',
@@ -1129,26 +1193,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   minimumText: {
-    color: COLORS.textTertiary,
+    color: '#85878D',
     fontSize: 10,
   },
   minimumAmount: {
-    color: COLORS.primary,
+    color: ORANGE_LIGHT,
     fontSize: 11,
     fontWeight: '800',
   },
-
-  // REVENUE
   revenueCard: {
-    backgroundColor: COLORS.surface,
+    backgroundColor: CARD,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.md,
-    padding: SPACING.md,
-    marginTop: SPACING.sm,
+    borderColor: '#24262A',
+    borderRadius: 14,
+    padding: 15,
+    marginTop: 12,
   },
   revenueTitle: {
-    color: COLORS.textTertiary,
+    color: '#A9AAAD',
     fontSize: 9,
     fontWeight: '800',
     letterSpacing: 1,
@@ -1158,106 +1220,128 @@ const styles = StyleSheet.create({
     height: 6,
     borderRadius: 5,
     overflow: 'hidden',
-    backgroundColor: COLORS.background,
-    marginTop: SPACING.sm,
+    backgroundColor: '#292B2F',
+    marginTop: 14,
   },
   creatorBar: {
     flex: 8,
-    backgroundColor: COLORS.primary,
+    backgroundColor: ORANGE,
   },
   platformBar: {
     flex: 2,
-    backgroundColor: COLORS.textTertiary,
+    backgroundColor: '#55575B',
   },
   revenueLegend: {
     flexDirection: 'row',
-    gap: SPACING.xl,
-    marginTop: SPACING.sm,
+    gap: 32,
+    marginTop: 15,
   },
   revenueLegendItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.xs,
+    gap: 9,
   },
   creatorLegendDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: COLORS.primary,
+    backgroundColor: ORANGE,
   },
   platformLegendDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: COLORS.textTertiary,
+    backgroundColor: '#66686C',
   },
   revenuePercent: {
-    color: COLORS.textPrimary,
+    color: '#E7E5DF',
     fontSize: 13,
     fontWeight: '800',
   },
   revenueLabel: {
-    color: COLORS.textTertiary,
+    color: '#85878D',
     fontSize: 9,
     marginTop: 2,
   },
   revenueNote: {
-    color: COLORS.textTertiary,
+    color: '#85878D',
     fontSize: 10,
     lineHeight: 16,
-    marginTop: SPACING.sm,
+    marginTop: 14,
   },
-
-  // TRANSACTIONS
-  transactionList: { gap: 7 },
+  transactionList: {
+    gap: 7,
+  },
   transactionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
-    backgroundColor: COLORS.surface,
-    borderRadius: RADIUS.md,
+    gap: 11,
+    backgroundColor: CARD,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    paddingHorizontal: SPACING.sm,
-    paddingVertical: SPACING.sm,
+    borderColor: '#202226',
+    paddingHorizontal: 12,
+    paddingVertical: 12,
   },
-  transactionDetails: { flex: 1 },
+  transactionIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  transactionCredit: {
+    backgroundColor: '#291D15',
+  },
+  transactionDebit: {
+    backgroundColor: '#202226',
+  },
+  transactionDetails: {
+    flex: 1,
+  },
   transactionTitle: {
-    color: COLORS.textPrimary,
+    color: '#E8E8E8',
     fontSize: 11,
     fontWeight: '700',
   },
   transactionDate: {
-    color: COLORS.textTertiary,
+    color: '#777A80',
     fontSize: 9,
     marginTop: 4,
   },
   transactionAmount: {
-    color: COLORS.textSecondary,
+    color: '#D5D6D8',
     fontSize: 11,
     fontWeight: '800',
   },
   creditAmount: {
-    color: COLORS.primary,
+    color: ORANGE,
   },
-
-  // EMPTY
   emptyCard: {
     alignItems: 'center',
-    backgroundColor: COLORS.surface,
+    backgroundColor: CARD,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.md,
-    paddingHorizontal: SPACING.xl,
-    paddingVertical: SPACING.xl,
+    borderColor: '#24262A',
+    borderRadius: 14,
+    paddingHorizontal: 22,
+    paddingVertical: 25,
+  },
+  emptyIcon: {
+    width: 43,
+    height: 43,
+    borderRadius: 14,
+    backgroundColor: '#202226',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 11,
   },
   emptyTitle: {
-    color: COLORS.textPrimary,
+    color: '#E8E8E8',
     fontSize: 12,
     fontWeight: '800',
   },
   emptyText: {
-    color: COLORS.textTertiary,
+    color: '#85878D',
     fontSize: 10,
     lineHeight: 16,
     textAlign: 'center',

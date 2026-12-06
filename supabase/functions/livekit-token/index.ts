@@ -1,4 +1,3 @@
-
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { AccessToken } from "npm:livekit-server-sdk@2.20.1";
 
@@ -63,6 +62,25 @@ async function cancelPendingUsage(
 
   if (error) {
     console.error("Failed to cancel pending minute usage:", error);
+  }
+}
+
+// NEW: Helper to clear any stale pending sessions before starting a new one
+async function clearStalePendingSessions(
+  admin: ReturnType<typeof createClient>,
+  userId: string,
+) {
+  const { error } = await admin
+    .from("live_minute_usage")
+    .update({
+      status: "ended",
+      ended_at: new Date().toISOString(),
+    })
+    .eq("user_id", userId)
+    .eq("status", "pending");
+
+  if (error) {
+    console.error("Failed to clear stale pending sessions:", error);
   }
 }
 
@@ -331,6 +349,9 @@ Deno.serve(async (req) => {
       });
     }
 
+    // NEW: Clear any stale pending sessions before creating a new one
+    await clearStalePendingSessions(admin, user.id);
+
     // Prepare billing. This does not consume minutes.
     const billingRole: BillingRole =
       role === "creator" ? "broadcaster" : "viewer";
@@ -362,6 +383,14 @@ Deno.serve(async (req) => {
           error:
             "You have no available minutes. Purchase minutes or use any remaining free minutes to continue.",
           code: "INSUFFICIENT_MINUTES",
+        });
+      }
+
+      // NEW: Catch the specific pending session error just in case
+      if (/pending/i.test(message)) {
+        return response(429, {
+          error: "You have a pending session. Please wait a moment and try again.",
+          code: "PENDING_USAGE",
         });
       }
 
