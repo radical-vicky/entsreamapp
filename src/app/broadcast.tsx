@@ -34,8 +34,6 @@ import { COLORS, RADIUS, SPACING, TYPOGRAPHY } from "@/theme";
 
 const { width: screenW } = Dimensions.get("window");
 
-// Theme aliases — surgical mapping so the rest of the file (which uses C.x)
-// stays byte-identical. Zero risk to LiveKit / billing / chat logic.
 const C = {
   black: COLORS.background,
   panel: COLORS.surface,
@@ -167,10 +165,6 @@ function PulseDot({ color, size = 8 }: { color: string; size?: number }) {
   );
 }
 
-/* ------------------------------------------------------------------ */
-/* Creator room                                                        */
-/* ------------------------------------------------------------------ */
-
 function CreatorRoom({
   title,
   category,
@@ -235,20 +229,14 @@ function CreatorRoom({
     return () => clearInterval(timer);
   }, []);
 
-  /* ---------------------------------------------------------------- */
-  /* Server-authoritative minute billing                               */
-  /* ---------------------------------------------------------------- */
-
   useEffect(() => {
     if (!usageId) {
       console.error("[EntStream Billing] Missing broadcaster usage ID.");
-
       Alert.alert(
         "Billing session unavailable",
         "Your broadcast billing session could not be verified. The broadcast will be ended.",
         [{ text: "OK", onPress: onEnd }]
       );
-
       return;
     }
 
@@ -259,7 +247,6 @@ function CreatorRoom({
 
     const stopHeartbeat = () => {
       connected = false;
-
       if (heartbeatTimer) {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
@@ -289,17 +276,12 @@ function CreatorRoom({
 
         if (error) {
           let message = error.message;
-
           try {
             const details = await error.context?.json?.();
-
             if (details?.error) {
               message = details.error;
             }
-          } catch {
-            // Keep the original function error.
-          }
-
+          } catch {}
           throw new Error(message);
         }
 
@@ -317,10 +299,7 @@ function CreatorRoom({
 
         const status = String(data?.status || "").toLowerCase();
 
-        if (
-          Number.isFinite(availableSeconds) &&
-          availableSeconds >= 0
-        ) {
+        if (Number.isFinite(availableSeconds) && availableSeconds >= 0) {
           setRemainingSeconds(availableSeconds);
         }
 
@@ -331,40 +310,20 @@ function CreatorRoom({
           status === "ended" ||
           (Number.isFinite(availableSeconds) && availableSeconds === 0);
 
-        console.log("[EntStream Billing] Heartbeat:", {
-          usageId,
-          status,
-          remainingSeconds: availableSeconds,
-          exhausted,
-        });
-
         if (exhausted && !automaticEndTriggeredRef.current) {
           automaticEndTriggeredRef.current = true;
           billingStoppedRef.current = true;
-
           stopHeartbeat();
 
           Alert.alert(
             "Broadcast minutes used up",
             "Your available minutes have been exhausted. Your broadcast is being ended.",
-            [
-              {
-                text: "OK",
-                onPress: () => {
-                  if (mounted) {
-                    onEnd();
-                  }
-                },
-              },
-            ],
+            [{ text: "OK", onPress: () => { if (mounted) onEnd(); } }],
             { cancelable: false }
           );
         }
       } catch (error: any) {
-        console.warn(
-          "[EntStream Billing] Heartbeat failed:",
-          error?.message || error
-        );
+        console.warn("[EntStream Billing] Heartbeat failed:", error?.message || error);
       } finally {
         requestInProgress = false;
       }
@@ -402,15 +361,10 @@ function CreatorRoom({
     return () => {
       mounted = false;
       stopHeartbeat();
-
       room.off(RoomEvent.Connected, startHeartbeat);
       room.off(RoomEvent.Disconnected, handleDisconnected);
     };
   }, [room, usageId, onEnd]);
-
-  /* ---------------------------------------------------------------- */
-  /* Keyboard layout                                                   */
-  /* ---------------------------------------------------------------- */
 
   useEffect(() => {
     const showEvent =
@@ -447,10 +401,6 @@ function CreatorRoom({
     };
   }, [translateY]);
 
-  /* ---------------------------------------------------------------- */
-  /* Shared LiveKit chat and likes                                     */
-  /* ---------------------------------------------------------------- */
-
   useEffect(() => {
     const handleData = (
       payload: Uint8Array,
@@ -463,13 +413,7 @@ function CreatorRoom({
           const cleanText = String(parsed?.text || "").trim().slice(0, 500);
 
           if (!cleanText) return;
-
-          if (
-            participant?.identity &&
-            participant.identity === room.localParticipant.identity
-          ) {
-            return;
-          }
+          if (participant?.identity && participant.identity === room.localParticipant.identity) return;
 
           const incoming: ChatMessage = {
             id: `${participant?.identity || "viewer"}-${parsed?.timestamp || Date.now()}-${Math.random()}`,
@@ -490,39 +434,23 @@ function CreatorRoom({
         if (parsed?.type === "entstream-like") {
           const identity =
             participant?.identity ||
-            String(
-              parsed?.senderId ||
-                parsed?.senderIdentity ||
-                parsed?.identity ||
-                ""
-            );
+            String(parsed?.senderId || parsed?.senderIdentity || parsed?.identity || "");
 
-          if (!identity || identity === room.localParticipant.identity) {
-            return;
-          }
+          if (!identity || identity === room.localParticipant.identity) return;
 
           setLikedBy((previous) => {
             const next = new Set(previous);
-
-            if (parsed?.liked === true) {
-              next.add(identity);
-            } else if (parsed?.liked === false) {
-              next.delete(identity);
-            }
-
+            if (parsed?.liked === true) next.add(identity);
+            else if (parsed?.liked === false) next.delete(identity);
             return next;
           });
         }
       } catch (error) {
-        console.warn(
-          "[EntStream Live Data] Could not decode incoming event:",
-          error
-        );
+        console.warn("[EntStream Live Data] Could not decode incoming event:", error);
       }
     };
 
     room.on(RoomEvent.DataReceived, handleData);
-
     return () => {
       room.off(RoomEvent.DataReceived, handleData);
     };
@@ -557,37 +485,25 @@ function CreatorRoom({
   const flipCamera = async () => {
     try {
       const next = cameraFacing === "front" ? "environment" : "front";
-
-      const publication = room.localParticipant.getTrackPublication(
-        Track.Source.Camera
-      );
-
+      const publication = room.localParticipant.getTrackPublication(Track.Source.Camera);
       const cameraTrack = publication?.track as any;
 
       if (cameraTrack?.restartTrack) {
-        await cameraTrack.restartTrack({
-          facingMode: next,
-        });
+        await cameraTrack.restartTrack({ facingMode: next });
       } else {
         await room.localParticipant.setCameraEnabled(false);
-        await room.localParticipant.setCameraEnabled(true, {
-          facingMode: next,
-        });
+        await room.localParticipant.setCameraEnabled(true, { facingMode: next });
       }
 
       setCameraFacing(next);
       setCameraEnabled(true);
     } catch (error: any) {
-      Alert.alert(
-        "Camera unavailable",
-        error?.message || "Could not switch cameras."
-      );
+      Alert.alert("Camera unavailable", error?.message || "Could not switch cameras.");
     }
   };
 
   const sendMessage = async () => {
     const clean = message.trim().slice(0, 500);
-
     if (!clean || sending) return;
 
     setSending(true);
@@ -610,9 +526,7 @@ function CreatorRoom({
         })
       );
 
-      await room.localParticipant.publishData(payload, {
-        reliable: true,
-      });
+      await room.localParticipant.publishData(payload, { reliable: true });
 
       setMessages((previous) => [
         ...previous.slice(-49),
@@ -626,10 +540,7 @@ function CreatorRoom({
 
       setMessage("");
     } catch (error: any) {
-      console.warn(
-        "[EntStream Chat] Message send failed:",
-        error?.message || error
-      );
+      console.warn("[EntStream Chat] Message send failed:", error?.message || error);
       Alert.alert("Message not sent", "Please try again.");
     } finally {
       setSending(false);
@@ -641,9 +552,7 @@ function CreatorRoom({
       await Share.share({
         message: `Join my live broadcast on EntStream: ${title}`,
       });
-    } catch {
-      // Share sheet dismissed.
-    }
+    } catch {}
   };
 
   const confirmEnd = () => {
@@ -663,7 +572,6 @@ function CreatorRoom({
     );
   };
 
-  // Calculate dynamic bottom offset for right rail
   const rightRailBottomOffset = keyboardOpen
     ? Math.max(insets.bottom, 12) + 8 + 50 + 14 + 110
     : Math.max(insets.bottom, 12) + 8 + 50 + 14;
@@ -684,8 +592,7 @@ function CreatorRoom({
         ) : (
           <View style={styles.cameraFallback}>
             <View style={styles.cameraFallbackIcon}>
-              {connectionStatus === "connecting" ||
-              connectionStatus === "reconnecting" ? (
+              {connectionStatus === "connecting" || connectionStatus === "reconnecting" ? (
                 <ActivityIndicator color={C.orange} size="large" />
               ) : (
                 <Feather name="video-off" size={34} color={C.orange} />
@@ -714,11 +621,7 @@ function CreatorRoom({
                     await room.localParticipant.setCameraEnabled(true);
                     setCameraEnabled(true);
                   } catch (error: any) {
-                    Alert.alert(
-                      "Camera unavailable",
-                      error?.message ||
-                        "Allow EntStream to use your camera, then try again."
-                    );
+                    Alert.alert("Camera unavailable", error?.message || "Allow EntStream to use your camera, then try again.");
                   }
                 }}
               >
@@ -732,43 +635,22 @@ function CreatorRoom({
 
       <LinearGradient
         pointerEvents="none"
-        colors={[
-          "rgba(0,0,0,0.78)",
-          "rgba(0,0,0,0.26)",
-          "transparent",
-        ]}
+        colors={["rgba(0,0,0,0.78)", "rgba(0,0,0,0.26)", "transparent"]}
         locations={[0, 0.65, 1]}
         style={styles.topGradient}
       />
 
       <LinearGradient
         pointerEvents="none"
-        colors={[
-          "transparent",
-          "rgba(0,0,0,0.50)",
-          "rgba(0,0,0,0.92)",
-        ]}
+        colors={["transparent", "rgba(0,0,0,0.50)", "rgba(0,0,0,0.92)"]}
         locations={[0, 0.35, 1]}
         style={styles.bottomGradient}
       />
 
-      <View
-        style={[
-          styles.topBar,
-          { paddingTop: Math.max(insets.top, 12) + 5 },
-        ]}
-      >
+      <View style={[styles.topBar, { paddingTop: Math.max(insets.top, 12) + 5 }]}>
         <View style={styles.topLeft}>
-          <View
-            style={[
-              styles.liveBadge,
-              connectionStatus !== "connected" && styles.liveBadgePending,
-            ]}
-          >
-            <PulseDot
-              color={connectionStatus === "connected" ? C.green : C.gold}
-              size={6}
-            />
+          <View style={[styles.liveBadge, connectionStatus !== "connected" && styles.liveBadgePending]}>
+            <PulseDot color={connectionStatus === "connected" ? C.green : C.gold} size={6} />
             <Text style={styles.liveBadgeText}>
               {connectionStatus === "connected"
                 ? "LIVE"
@@ -781,17 +663,12 @@ function CreatorRoom({
           </View>
 
           <View style={styles.timerBadge}>
-            <Text style={styles.timerText}>
-              {formatDuration(seconds)}
-            </Text>
+            <Text style={styles.timerText}>{formatDuration(seconds)}</Text>
           </View>
         </View>
 
         <View style={styles.topRight}>
-          <Pressable
-            style={styles.viewerBadge}
-            onPress={() => setShowViewers(true)}
-          >
+          <Pressable style={styles.viewerBadge} onPress={() => setShowViewers(true)}>
             <Feather name="users" size={15} color={C.white} />
             <Text style={styles.viewerCount}>{viewerCount}</Text>
             <Feather name="chevron-down" size={14} color={C.muted} />
@@ -802,11 +679,7 @@ function CreatorRoom({
             <Text style={styles.likeCount}>{likeCount}</Text>
           </View>
 
-          <Pressable
-            style={styles.endButton}
-            onPress={confirmEnd}
-            disabled={ending}
-          >
+          <Pressable style={styles.endButton} onPress={confirmEnd} disabled={ending}>
             {ending ? (
               <ActivityIndicator color={C.black} size="small" />
             ) : (
@@ -827,12 +700,7 @@ function CreatorRoom({
         </View>
       )}
 
-      <View
-        style={[
-          styles.rightRail,
-          { bottom: rightRailBottomOffset },
-        ]}
-      >
+      <View style={[styles.rightRail, { bottom: rightRailBottomOffset }]}>
         <Pressable style={styles.railItem} onPress={flipCamera}>
           <View style={styles.railButton}>
             <Feather name="refresh-cw" size={22} color={C.white} />
@@ -841,17 +709,8 @@ function CreatorRoom({
         </Pressable>
 
         <Pressable style={styles.railItem} onPress={toggleMic}>
-          <View
-            style={[
-              styles.railButton,
-              !micEnabled && styles.railButtonOff,
-            ]}
-          >
-            <Feather
-              name={micEnabled ? "mic" : "mic-off"}
-              size={22}
-              color={micEnabled ? C.white : C.orange}
-            />
+          <View style={[styles.railButton, !micEnabled && styles.railButtonOff]}>
+            <Feather name={micEnabled ? "mic" : "mic-off"} size={22} color={micEnabled ? C.white : C.orange} />
           </View>
           <Text style={[styles.railLabel, !micEnabled && styles.railLabelOff]}>
             {micEnabled ? "Mic" : "Muted"}
@@ -859,17 +718,8 @@ function CreatorRoom({
         </Pressable>
 
         <Pressable style={styles.railItem} onPress={toggleCamera}>
-          <View
-            style={[
-              styles.railButton,
-              !cameraEnabled && styles.railButtonOff,
-            ]}
-          >
-            <Feather
-              name={cameraEnabled ? "video" : "video-off"}
-              size={22}
-              color={cameraEnabled ? C.white : C.orange}
-            />
+          <View style={[styles.railButton, !cameraEnabled && styles.railButtonOff]}>
+            <Feather name={cameraEnabled ? "video" : "video-off"} size={22} color={cameraEnabled ? C.white : C.orange} />
           </View>
           <Text style={[styles.railLabel, !cameraEnabled && styles.railLabelOff]}>
             {cameraEnabled ? "Camera" : "Cam off"}
@@ -885,10 +735,7 @@ function CreatorRoom({
       </View>
 
       <Animated.View
-        style={[
-          styles.bottomLayer,
-          { transform: [{ translateY }] },
-        ]}
+        style={[styles.bottomLayer, { transform: [{ translateY }] }]}
         pointerEvents="box-none"
       >
         <View
@@ -907,7 +754,6 @@ function CreatorRoom({
                 <View style={styles.billingIcon}>
                   <Feather name="clock" size={13} color={C.black} />
                 </View>
-
                 <Text style={styles.billingText} numberOfLines={1}>
                   Broadcast minutes
                 </Text>
@@ -915,7 +761,6 @@ function CreatorRoom({
 
               <View style={styles.remainingMinutesPill}>
                 <Feather name="battery" size={13} color={C.gold} />
-
                 <Text style={styles.remainingMinutesText}>
                   {remainingSeconds === null
                     ? "Checking..."
@@ -925,12 +770,7 @@ function CreatorRoom({
             </View>
           )}
 
-          <View
-            style={[
-              styles.chatArea,
-              { paddingRight: 64 },
-            ]}
-          >
+          <View style={[styles.chatArea, { paddingRight: 64 }]}>
             <View style={styles.chatHeading}>
               <Text style={styles.chatHeadingText}>Live chat</Text>
               <Text style={styles.chatMessageCount}>
@@ -949,9 +789,7 @@ function CreatorRoom({
               renderItem={({ item }) => (
                 <View style={styles.chatBubble}>
                   <View style={styles.chatAvatar}>
-                    <Text style={styles.chatAvatarText}>
-                      {initialOf(item.sender)}
-                    </Text>
+                    <Text style={styles.chatAvatarText}>{initialOf(item.sender)}</Text>
                   </View>
                   <View style={styles.chatBody}>
                     <Text style={styles.chatSender} numberOfLines={1}>
@@ -965,22 +803,14 @@ function CreatorRoom({
             />
           </View>
 
-          <View
-            style={[
-              styles.composerRow,
-              { paddingRight: 64 },
-            ]}
-          >
+          <View style={[styles.composerRow, { paddingRight: 64 }]}>
             <TextInput
               ref={inputRef}
               value={message}
               onChangeText={setMessage}
               placeholder="Reply to chat..."
               placeholderTextColor={C.muted}
-              style={[
-                styles.chatInput,
-                keyboardOpen && styles.chatInputFocused,
-              ]}
+              style={[styles.chatInput, keyboardOpen && styles.chatInputFocused]}
               maxLength={500}
               returnKeyType="send"
               blurOnSubmit={false}
@@ -991,10 +821,7 @@ function CreatorRoom({
             />
 
             <Pressable
-              style={[
-                styles.sendButton,
-                (!message.trim() || sending) && styles.sendButtonDisabled,
-              ]}
+              style={[styles.sendButton, (!message.trim() || sending) && styles.sendButtonDisabled]}
               onPress={sendMessage}
               disabled={!message.trim() || sending}
             >
@@ -1008,35 +835,16 @@ function CreatorRoom({
         </View>
       </Animated.View>
 
-      <Modal
-        visible={showViewers}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowViewers(false)}
-      >
+      <Modal visible={showViewers} transparent animationType="slide" onRequestClose={() => setShowViewers(false)}>
         <View style={styles.modalBackdrop}>
-          <View
-            style={[
-              styles.sheet,
-              {
-                paddingBottom:
-                  Math.max(insets.bottom, Platform.OS === "android" ? 36 : 0) + 20,
-              },
-            ]}
-          >
+          <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, Platform.OS === "android" ? 36 : 0) + 20 }]}>
             <View style={styles.sheetHandle} />
             <View style={styles.sheetHeader}>
               <View>
                 <Text style={styles.sheetTitle}>Live viewers</Text>
-                <Text style={styles.sheetSubtitle}>
-                  {viewerCount} connected · {likeCount} likes
-                </Text>
+                <Text style={styles.sheetSubtitle}>{viewerCount} connected · {likeCount} likes</Text>
               </View>
-              <Pressable
-                style={styles.sheetClose}
-                hitSlop={8}
-                onPress={() => setShowViewers(false)}
-              >
+              <Pressable style={styles.sheetClose} hitSlop={8} onPress={() => setShowViewers(false)}>
                 <Feather name="x" size={20} color={C.white} />
               </Pressable>
             </View>
@@ -1048,9 +856,7 @@ function CreatorRoom({
                 <View style={styles.viewerRow}>
                   <View style={styles.viewerAvatar}>
                     <Text style={styles.viewerAvatarText}>
-                      {(item.name || item.identity || "V")
-                        .slice(0, 1)
-                        .toUpperCase()}
+                      {(item.name || item.identity || "V").slice(0, 1).toUpperCase()}
                     </Text>
                   </View>
                   <Text style={styles.viewerName} numberOfLines={1}>
@@ -1059,46 +865,19 @@ function CreatorRoom({
                   <View style={styles.connectedDot} />
                 </View>
               )}
-              ListEmptyComponent={
-                <Text style={styles.emptyViewers}>
-                  No viewers are connected yet
-                </Text>
-              }
+              ListEmptyComponent={<Text style={styles.emptyViewers}>No viewers are connected yet</Text>}
             />
           </View>
         </View>
       </Modal>
 
-      <Modal
-        visible={showMore}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowMore(false)}
-      >
-        <Pressable
-          style={styles.modalBackdrop}
-          onPress={() => setShowMore(false)}
-        >
-          <Pressable
-            style={[
-              styles.sheet,
-              {
-                paddingBottom:
-                  Math.max(insets.bottom, Platform.OS === "android" ? 36 : 0) + 20,
-              },
-            ]}
-            onPress={() => {}}
-          >
+      <Modal visible={showMore} transparent animationType="slide" onRequestClose={() => setShowMore(false)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setShowMore(false)}>
+          <Pressable style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, Platform.OS === "android" ? 36 : 0) + 20 }]} onPress={() => {}}>
             <View style={styles.sheetHandle} />
             <Text style={styles.sheetTitleSolo}>Broadcast options</Text>
 
-            <Pressable
-              style={styles.menuRow}
-              onPress={() => {
-                setShowMore(false);
-                shareStream();
-              }}
-            >
+            <Pressable style={styles.menuRow} onPress={() => { setShowMore(false); shareStream(); }}>
               <View style={styles.menuIcon}>
                 <Feather name="share-2" size={18} color={C.white} />
               </View>
@@ -1106,13 +885,7 @@ function CreatorRoom({
               <Feather name="chevron-right" size={19} color={C.muted} />
             </Pressable>
 
-            <Pressable
-              style={styles.menuRow}
-              onPress={() => {
-                setShowMore(false);
-                setShowViewers(true);
-              }}
-            >
+            <Pressable style={styles.menuRow} onPress={() => { setShowMore(false); setShowViewers(true); }}>
               <View style={styles.menuIcon}>
                 <Feather name="users" size={18} color={C.white} />
               </View>
@@ -1120,19 +893,11 @@ function CreatorRoom({
               <Feather name="chevron-right" size={19} color={C.muted} />
             </Pressable>
 
-            <Pressable
-              style={[styles.menuRow, styles.menuRowLast]}
-              onPress={() => {
-                setShowMore(false);
-                confirmEnd();
-              }}
-            >
+            <Pressable style={[styles.menuRow, styles.menuRowLast]} onPress={() => { setShowMore(false); confirmEnd(); }}>
               <View style={[styles.menuIcon, styles.menuIconDanger]}>
                 <Feather name="square" size={18} color={C.orange} />
               </View>
-              <Text style={[styles.menuText, { color: C.orange }]}>
-                End broadcast
-              </Text>
+              <Text style={[styles.menuText, { color: C.orange }]}>End broadcast</Text>
               <Feather name="chevron-right" size={19} color={C.muted} />
             </Pressable>
           </Pressable>
@@ -1141,10 +906,6 @@ function CreatorRoom({
     </View>
   );
 }
-
-/* ------------------------------------------------------------------ */
-/* Screen                                                              */
-/* ------------------------------------------------------------------ */
 
 export default function BroadcastScreen() {
   const router = useRouter();
@@ -1172,23 +933,6 @@ export default function BroadcastScreen() {
     typeof params.category === "string" && params.category.trim()
       ? params.category
       : "Live";
-
-  useEffect(() => {
-    console.log("[EntStream Broadcast] SCREEN MOUNTED");
-
-    return () => {
-      console.log("[EntStream Broadcast] SCREEN UNMOUNTED");
-    };
-  }, []);
-
-  useEffect(() => {
-    if (session?.sessionId) {
-      console.log(
-        "[EntStream Broadcast] SESSION READY:",
-        session.sessionId
-      );
-    }
-  }, [session?.sessionId]);
 
   useEffect(() => {
     let mounted = true;
@@ -1241,42 +985,25 @@ export default function BroadcastScreen() {
     endingRef.current = true;
     setEnding(true);
 
+    // 1. Immediately clear the local session and navigate away.
+    // This prevents the "Leave Request" error because the LiveKit component unmounts instantly.
+    await clearLiveSession();
+    router.replace({
+      pathname: "/earnings",
+      params: { sessionId: session.sessionId },
+    });
+
+    // 2. Fire the backend call in the background to close the database session.
     try {
-      const { data, error } = await supabase.functions.invoke("livekit-end", {
+      const { error } = await supabase.functions.invoke("livekit-end", {
         body: { sessionId: session.sessionId },
       });
 
       if (error) {
-        let message = error.message;
-
-        try {
-          const details = await error.context?.json?.();
-          if (details?.error) message = details.error;
-        } catch {
-          // Keep the original error.
-        }
-
-        throw new Error(message);
+        console.warn("[EntStream End Broadcast] Background cleanup failed:", error.message);
       }
-
-      if (data?.error) {
-        throw new Error(data.error);
-      }
-
-      await clearLiveSession();
-
-      router.replace({
-        pathname: "/earnings",
-        params: { sessionId: session.sessionId },
-      });
     } catch (error: any) {
-      endingRef.current = false;
-      setEnding(false);
-
-      Alert.alert(
-        "Unable to end broadcast",
-        error?.message || "Please try ending your broadcast again."
-      );
+      console.warn("[EntStream End Broadcast] Background cleanup error:", error.message);
     }
   }, [session, router]);
 
@@ -1318,20 +1045,15 @@ export default function BroadcastScreen() {
         audio={true}
         video={true}
         onConnected={() => {
-          console.log("[EntStream Broadcast] LIVEKIT CONNECTED");
           setConnectionStatus("connected");
           setConnectionError("");
         }}
         onDisconnected={() => {
-          console.warn("[EntStream Broadcast] LIVEKIT DISCONNECTED");
           setConnectionStatus("reconnecting");
         }}
         onError={(error) => {
-          console.error("[EntStream Broadcast] LiveKit error:", error);
           setConnectionStatus("error");
-          setConnectionError(
-            error?.message || "The broadcast connection was interrupted."
-          );
+          setConnectionError(error?.message || "The broadcast connection was interrupted.");
         }}
       >
         <CreatorRoom
@@ -1348,16 +1070,11 @@ export default function BroadcastScreen() {
   );
 }
 
-/* ------------------------------------------------------------------ */
-/* Styles                                                              */
-/* ------------------------------------------------------------------ */
-
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: C.black,
   },
-
   loadingScreen: {
     flex: 1,
     backgroundColor: C.black,
@@ -1405,7 +1122,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "800",
   },
-
   cameraFallback: {
     flex: 1,
     backgroundColor: C.black,
@@ -1467,7 +1183,6 @@ const styles = StyleSheet.create({
     bottom: 0,
     height: 400,
   },
-
   topBar: {
     position: "absolute",
     left: 14,
@@ -1572,7 +1287,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "900",
   },
-
   titleArea: {
     position: "absolute",
     left: 16,
@@ -1599,7 +1313,6 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: "600",
   },
-
   rightRail: {
     position: "absolute",
     right: 10,
@@ -1637,7 +1350,6 @@ const styles = StyleSheet.create({
   railLabelOff: {
     color: C.orange,
   },
-
   bottomLayer: {
     position: "absolute",
     left: 0,
@@ -1647,7 +1359,6 @@ const styles = StyleSheet.create({
   bottomContent: {
     paddingHorizontal: 14,
   },
-
   billingStatusRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -1699,12 +1410,8 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: "800",
   },
-
   chatArea: {
     paddingRight: 64,
-  },
-  chatAreaKeyboard: {
-    paddingRight: 0,
   },
   chatHeading: {
     flexDirection: "row",
@@ -1813,7 +1520,6 @@ const styles = StyleSheet.create({
   sendButtonDisabled: {
     opacity: 0.45,
   },
-
   modalBackdrop: {
     flex: 1,
     justifyContent: "flex-end",
