@@ -158,8 +158,9 @@ function ViewerRoom({
   const participants = useParticipants();
   const roomRouter = useRouter();
 
+  // FIX 1: onlySubscribed: true forces LiveKit to download the video track
   const tracks = useTracks([Track.Source.Camera], {
-    onlySubscribed: false,
+    onlySubscribed: true,
   });
 
   const insets = useSafeAreaInsets();
@@ -179,13 +180,6 @@ function ViewerRoom({
   const [tipOpen, setTipOpen] = useState(false);
   const [tipAmount, setTipAmount] = useState(100);
   const [sendingTip, setSendingTip] = useState(false);
-
-  // M-Pesa states
-  const [tipPaymentMethod, setTipPaymentMethod] = useState<"wallet" | "mpesa">("wallet");
-  const [phoneNumber, setPhoneNumber] = useState("");
-  const [mpesaBusy, setMpesaBusy] = useState(false);
-  const [mpesaStatus, setMpesaStatus] = useState<"idle" | "pending" | "paid" | "failed">("idle");
-  const [mpesaMessage, setMpesaMessage] = useState("");
 
   const [likedIdentities, setLikedIdentities] = useState<Set<string>>(
     () => new Set()
@@ -210,12 +204,13 @@ function ViewerRoom({
   const liked = likedIdentities.has(localIdentity);
   const likeCount = likedIdentities.size;
 
+  // FIX 2: Ensure we only pick a track that is actually subscribed and ready
   const creatorTrack = tracks.find(
     (track) =>
       !track.participant.isLocal &&
       track.source === Track.Source.Camera &&
-      !!track.publication?.track &&
-      !track.publication.track.isMuted
+      track.publication?.isSubscribed && 
+      !!track.publication?.track
   );
 
   const viewerCount = Math.max(0, participants.length - 1);
@@ -803,101 +798,6 @@ function ViewerRoom({
     }
   };
 
-  // M-Pesa STK Push Logic
-  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-  const handleMpesaTip = async () => {
-    if (!phoneNumber.trim()) {
-      Alert.alert("Phone number required", "Enter the M-Pesa phone number.");
-      return;
-    }
-
-    setMpesaBusy(true);
-    setMpesaStatus("idle");
-    setMpesaMessage("");
-
-    try {
-      const { data, error } = await supabase.functions.invoke("mpesa-stk-push", {
-        body: { amountKes: tipAmount, phoneNumber: phoneNumber.trim() },
-      });
-
-      if (error) throw new Error(error.message || "Unable to start the M-Pesa payment.");
-
-      const checkoutId = data?.checkoutRequestId || data?.checkout_request_id || data?.CheckoutRequestID;
-      if (!checkoutId) throw new Error("M-Pesa did not return a checkout reference.");
-
-      setMpesaStatus("pending");
-      setMpesaMessage("STK Push sent. Enter your M-Pesa PIN to complete the tip.");
-
-      // Poll for status
-      let paid = false;
-      for (let attempt = 0; attempt < 12; attempt++) {
-        await wait(5000);
-        const { data: statusData } = await supabase
-          .from("mpesa_minute_payments")
-          .select("status")
-          .eq("checkout_request_id", checkoutId)
-          .maybeSingle();
-
-        if (statusData?.status === "paid") {
-          paid = true;
-          break;
-        }
-        if (statusData?.status === "failed") {
-          throw new Error("The M-Pesa payment failed or was cancelled.");
-        }
-      }
-
-      if (!paid) {
-        throw new Error("Payment is still pending. Check your M-Pesa messages and try again.");
-      }
-
-      // Payment succeeded! Now execute the tip in the database
-      setMpesaMessage("Payment received. Transferring tip to creator...");
-      
-      const { error: tipError } = await supabase.rpc("send_live_tip", {
-        p_creator_id: creatorId,
-        p_session_id: usageId,
-        p_amount_minutes: tipAmount,
-      });
-
-      if (tipError) throw tipError;
-
-      // Broadcast to chat
-      const payload = encodeUtf8(
-        JSON.stringify({
-          type: "entstream-tip",
-          amount: tipAmount,
-          sender: room.localParticipant.name || "Viewer",
-          senderName: room.localParticipant.name || "Viewer",
-          senderId: localIdentity,
-          timestamp: Date.now(),
-        })
-      );
-      await room.localParticipant.publishData(payload, { reliable: true });
-
-      setMessages((current) => [
-        ...current.slice(-79),
-        {
-          id: createMessageId(),
-          user: "System",
-          senderId: "system",
-          text: `You tipped KSh ${tipAmount.toLocaleString("en-KE")} 🎁`,
-        },
-      ]);
-
-      setMpesaStatus("paid");
-      setMpesaMessage(`Success! You tipped KSh ${tipAmount}.`);
-      setTimeout(() => setTipOpen(false), 2000);
-
-    } catch (err: any) {
-      setMpesaStatus("failed");
-      setMpesaMessage(err?.message || "Payment failed. Please try again.");
-    } finally {
-      setMpesaBusy(false);
-    }
-  };
-
   const toggleLike = async () => {
     if (room.state !== "connected") {
       Alert.alert(
@@ -1083,6 +983,28 @@ function ViewerRoom({
                   ? "The creator is connected, but their camera has not started yet."
                   : "Joining the creator's camera..."}
             </Text>
+            {cameraWaitExpired && roomConnected ? (
+              <Pressable
+                style={styles.retryVideoButton}
+                onPress={() => {
+                  participants.forEach((participant: any) =>
+                    participant.trackPublications?.forEach?.(
+                      (publication: any) => {
+                        if (publication.source === Track.Source.Camera) {
+                          try {
+                            publication.setSubscribed(true);
+                          } catch {}
+                        }
+                      }
+                    )
+                  );
+                  setCameraWaitExpired(false);
+                }}
+              >
+                <Feather name="refresh-cw" size={14} color={COLORS.textInverse} />
+                <Text style={styles.retryVideoText}>Retry video</Text>
+              </Pressable>
+            ) : null}
           </View>
         )}
 
@@ -1500,22 +1422,6 @@ function ViewerRoom({
               </Pressable>
             </View>
 
-            {/* Payment Method Toggle */}
-            <View style={styles.paymentToggle}>
-              <Pressable
-                style={[styles.toggleBtn, tipPaymentMethod === "wallet" && styles.toggleBtnActive]}
-                onPress={() => setTipPaymentMethod("wallet")}
-              >
-                <Text style={[styles.toggleText, tipPaymentMethod === "wallet" && styles.toggleTextActive]}>Use Wallet</Text>
-              </Pressable>
-              <Pressable
-                style={[styles.toggleBtn, tipPaymentMethod === "mpesa" && styles.toggleBtnActive]}
-                onPress={() => setTipPaymentMethod("mpesa")}
-              >
-                <Text style={[styles.toggleText, tipPaymentMethod === "mpesa" && styles.toggleTextActive]}>Pay with M-Pesa</Text>
-              </Pressable>
-            </View>
-
             <Text style={styles.tipSectionLabel}>CHOOSE YOUR TIP</Text>
 
             <View style={styles.tipAmounts}>
@@ -1565,25 +1471,6 @@ function ViewerRoom({
               />
             </View>
 
-            {/* Show Phone input ONLY if M-Pesa is selected */}
-            {tipPaymentMethod === "mpesa" && (
-              <>
-                <Text style={styles.tipCustomLabel}>M-PESA PHONE NUMBER</Text>
-                <View style={[styles.tipCustomAmount, { borderColor: COLORS.border }]}>
-                  <Feather name="phone" size={16} color={COLORS.textTertiary} style={{ marginRight: 8 }} />
-                  <TextInput
-                    style={styles.tipCustomInput}
-                    value={phoneNumber}
-                    onChangeText={setPhoneNumber}
-                    placeholder="e.g. 0712345678"
-                    placeholderTextColor={COLORS.textTertiary}
-                    keyboardType="phone-pad"
-                    maxLength={15}
-                  />
-                </View>
-              </>
-            )}
-
             <View style={styles.tipSplit}>
               <View style={styles.tipSplitRow}>
                 <Text style={styles.tipSplitLabel}>Total tip</Text>
@@ -1613,34 +1500,19 @@ function ViewerRoom({
               </View>
             </View>
 
-            {/* M-Pesa Status Message */}
-            {mpesaMessage ? (
-              <View style={[
-                styles.mpesaNotice,
-                mpesaStatus === "paid" && styles.mpesaNoticeSuccess,
-                mpesaStatus === "failed" && styles.mpesaNoticeFailed,
-              ]}>
-                <Text style={styles.mpesaNoticeText}>{mpesaMessage}</Text>
-              </View>
-            ) : null}
-
-            {/* Action Button */}
             <Pressable
-              disabled={(sendingTip || mpesaBusy || tipAmount <= 0) || (tipPaymentMethod === "mpesa" && !phoneNumber.trim())}
+              disabled={sendingTip || tipAmount <= 0}
               style={[
                 styles.tipPaymentButton,
-                ((sendingTip || mpesaBusy || tipAmount <= 0) || (tipPaymentMethod === "mpesa" && !phoneNumber.trim())) && { opacity: 0.5 },
+                (sendingTip || tipAmount <= 0) && { opacity: 0.5 },
               ]}
-              onPress={tipPaymentMethod === "wallet" ? handleSendTip : handleMpesaTip}
+              onPress={handleSendTip}
             >
-              {sendingTip || mpesaBusy ? (
+              {sendingTip ? (
                 <ActivityIndicator color={COLORS.textInverse} size="small" />
               ) : (
                 <Text style={styles.tipPaymentButtonText}>
-                  {tipPaymentMethod === "wallet" 
-                    ? `SEND TIP (KSh ${tipAmount.toLocaleString("en-KE")})`
-                    : `PAY KSh ${tipAmount.toLocaleString("en-KE")} WITH M-PESA`
-                  }
+                  SEND TIP (KSh {tipAmount.toLocaleString("en-KE")})
                 </Text>
               )}
             </Pressable>
@@ -2530,7 +2402,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: SPACING.md,
+    marginBottom: SPACING.xl,
   },
   tipTitle: {
     color: C.white,
@@ -2549,32 +2421,6 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.border,
     alignItems: "center",
     justifyContent: "center",
-  },
-  paymentToggle: {
-    flexDirection: "row",
-    backgroundColor: COLORS.background,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    marginBottom: SPACING.lg,
-    padding: 3,
-  },
-  toggleBtn: {
-    flex: 1,
-    paddingVertical: 10,
-    alignItems: "center",
-    borderRadius: RADIUS.sm,
-  },
-  toggleBtnActive: {
-    backgroundColor: COLORS.surfaceRaised || COLORS.surface,
-  },
-  toggleText: {
-    color: COLORS.textTertiary,
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  toggleTextActive: {
-    color: COLORS.textPrimary,
   },
   tipSectionLabel: {
     color: C.muted,
@@ -2674,27 +2520,6 @@ const styles = StyleSheet.create({
     color: COLORS.success || "#36D399",
     fontSize: 13,
     fontWeight: "800",
-  },
-  mpesaNotice: {
-    backgroundColor: `${COLORS.primary}10`,
-    borderWidth: 1,
-    borderColor: `${COLORS.primary}30`,
-    borderRadius: RADIUS.md,
-    padding: SPACING.sm,
-    marginBottom: SPACING.md,
-  },
-  mpesaNoticeSuccess: {
-    backgroundColor: `${COLORS.success || '#35C98A'}10`,
-    borderColor: `${COLORS.success || '#35C98A'}38`,
-  },
-  mpesaNoticeFailed: {
-    backgroundColor: `${COLORS.danger}10`,
-    borderColor: `${COLORS.danger}38`,
-  },
-  mpesaNoticeText: {
-    color: COLORS.textSecondary,
-    fontSize: 11,
-    lineHeight: 16,
   },
   tipPaymentButton: {
     minHeight: 54,
