@@ -158,9 +158,9 @@ function ViewerRoom({
   const participants = useParticipants();
   const roomRouter = useRouter();
 
-  // FIX 1: onlySubscribed: true forces LiveKit to download the video track
+  // FIX: onlySubscribed: false to catch the track even before subscription completes
   const tracks = useTracks([Track.Source.Camera], {
-    onlySubscribed: true,
+    onlySubscribed: false,
   });
 
   const insets = useSafeAreaInsets();
@@ -204,12 +204,11 @@ function ViewerRoom({
   const liked = likedIdentities.has(localIdentity);
   const likeCount = likedIdentities.size;
 
-  // FIX 2: Ensure we only pick a track that is actually subscribed and ready
+  // FIX: Removed 'isSubscribed' check to catch the track as soon as it exists
   const creatorTrack = tracks.find(
     (track) =>
       !track.participant.isLocal &&
       track.source === Track.Source.Camera &&
-      track.publication?.isSubscribed && 
       !!track.publication?.track
   );
 
